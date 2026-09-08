@@ -1,0 +1,41 @@
+# mds-HI 默认算法与系统配置文件
+# 基于无人机遥感的红树营造林生长监测与入侵物种识别系统
+
+system:
+  name: "mds-HI"
+  log_level: "INFO"
+  log_dir: "logs"
+
+# 红树林单木目标检测配置
+detection:
+  # 优先复用微调权重，支持绝对路径或相对于项目根目录的路径
+  weights: ".4estDS/models/m07-yolo26x-7d20f-det-2cls-e152_baseM15.pt"
+  conf_threshold: 0.25
+  iou_threshold: 0.60
+  model_input: 1024
+  tile_size: 1024
+  overlap_rate: 0.20
+  device: null               # null 为自动选择 (优先 cuda, 否则 cpu)
+
+# 营造林株高反演与多源高程融合配置
+height:
+  max_valid_height: 15.0     # 树高物理上限限制 (米)
+  min_valid_height: 0.10     # 树高提取下限 (米，排除滩涂杂波)
+  height_stat: "p95"         # 树高代表值统计方式: p95 / max / mean / median
+  las_grid_size: 0.05        # 激光点云网格化分辨率 (米)
+  dem_default_value: 0.0     # 单独 DSM 模式下的缺省基准高程
+  morphology_window: 15      # 缺失 DEM 时形态学局部滤波窗口
+
+# 互花米草（外来入侵种）连片面状分割配置
+invasion:
+  weights: null              # 专用 YOLO-seg 分割权重路径
+  tile_size: 2048            # 大尺度切片尺寸 (保留宏观边界上下文)
+  overlap_rate: 0.15
+  min_patch_area_m2: 10.0    # 滤除小于该面积的零星噪点斑块 (平方米)
+  conf_threshold: 0.30
+
+# 500 公顷批量流水线配置
+batch:
+  output_dir: "outputs"
+  generate_report: true
+  export_format: "shp"       # shp / geojson / csv / all
