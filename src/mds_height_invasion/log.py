@@ -1,0 +1,103 @@
+"""企业级结构化日志体系.
+
+支持彩色终端输出、日志按天/按尺寸自动轮转、压缩归档与运行追踪标记 (run_id).
+确保项目排查、异常复盘、审计溯源全程可查.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import uuid
+from pathlib import Path
+from typing import Optional
+from loguru import logger
+
+# 预设输出格式
+_CONSOLE_FORMAT = (
+    "<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | "
+    "<level>{level: <8}</level> | "
+    "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
+    "<level>{message}</level>"
+)
+
+_FILE_FORMAT = (
+    "{time:YYYY-MM-DD HH:mm:ss.SSS} | "
+    "{level: <8} | "
+    "run_id={extra[run_id]} | "
+    "{name}:{function}:{line} - "
+    "{message}"
+)
+
+_INITIALIZED = False
+
+
+def setup_logger(
+    log_level: str = "INFO",
+    log_dir: Optional[str | Path] = None,
+    run_id: Optional[str] = None,
+    rotation: str = "50 MB",
+    retention: str = "30 days",
+) -> str:
+    """初始化并配置全局企业级日志.
+
+    Args:
+        log_level: 日志输出等级 (DEBUG, INFO, WARNING, ERROR)
+        log_dir: 日志持久化目录，默认为当前工作区 ./logs
+        run_id: 运行作业唯一标识，如未指定则自动生成短 UUID
+        rotation: 日志轮转规则 (默认 50MB)
+        retention: 日志保留周期 (默认 30 天)
+
+    Returns:
+        str: 当前作业绑定的 run_id
+    """
+    global _INITIALIZED
+    
+    current_run_id = run_id or uuid.uuid4().hex[:8]
+    level_str = log_level.upper() if isinstance(log_level, str) else "INFO"
+
+    # 清除原有 handler 防止重复添加
+    logger.remove()
+
+    # 1. 终端输出（带色彩高亮）
+    logger.add(
+        sys.stderr,
+        level=level_str,
+        format=_CONSOLE_FORMAT,
+        colorize=True,
+        enqueue=True,
+    )
+
+    # 2. 持久化日志文件
+    target_dir = Path(log_dir or "logs")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    
+    log_file = target_dir / "mhi_{time:YYYY-MM-DD}.log"
+    logger.add(
+        str(log_file),
+        level="DEBUG",  # 文件始终记录 DEBUG 级别以备溯源
+        format=_FILE_FORMAT,
+        rotation=rotation,
+        retention=retention,
+        compression="zip",
+        encoding="utf-8",
+        enqueue=True,
+        backtrace=True,
+        diagnose=True,
+    )
+
+    # 绑定全局 extra
+    configured_logger = logger.bind(run_id=current_run_id)
+    _INITIALIZED = True
+
+    configured_logger.info(
+        "【系统日志启动】系统=mds-HI 级别={} 轮转={} 保留={} run_id={}",
+        level_str, rotation, retention, current_run_id
+    )
+    return current_run_id
+
+
+def get_logger(module_name: Optional[str] = None):
+    """获取带上下文的 logger 实例."""
+    if not _INITIALIZED:
+        setup_logger()
+    return logger.bind(module=module_name or "root")
