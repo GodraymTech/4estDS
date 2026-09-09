@@ -20,7 +20,7 @@ venv/
 htmlcov/
 
 # 运行期数据目录(默认 ~/.4estDS,若放仓库内也忽略)
-/.4estDS/
+/.4estDS
 /outputs/
 /data/
 /models/

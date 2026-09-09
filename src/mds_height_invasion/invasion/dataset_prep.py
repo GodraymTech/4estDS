@@ -247,7 +247,7 @@ def build_spartina_dataset(
     Args:
         tif_path: 高分辨率正射影像 (RGB/RGBA) 路径.
         shp_path: 互花米草人工或先验分割矢量 (Shapefile) 路径.
-        output_dir: 数据集输出根目录 (如 data/spartina_seg_dataset).
+        output_dir: 数据集输出根目录 (如 data/invasion/spartina_seg_dataset).
         tile_size: 训练切片大小 (默认 1024x1024).
         val_ratio: 验证集比例 (默认 0.2, 即 8:2 划分).
         neg_count: 纯背景负样本切片数量 (默认 15).
