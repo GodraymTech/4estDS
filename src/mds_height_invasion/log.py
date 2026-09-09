@@ -86,10 +86,10 @@ def setup_logger(
     )
 
     # 绑定全局 extra
-    configured_logger = logger.bind(run_id=current_run_id)
+    logger.configure(extra={"run_id": current_run_id, "module": "root"})
     _INITIALIZED = True
 
-    configured_logger.info(
+    logger.info(
         "【系统日志启动】系统=mds-HI 级别={} 轮转={} 保留={} run_id={}",
         level_str, rotation, retention, current_run_id
     )
