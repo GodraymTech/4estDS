@@ -1,0 +1,3360 @@
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 01 页 / 共 60 页 */
+/* ========================================================================= */
+0001 | """mds-HI 核心命令行交互体系 (mhi-cli).
+0002 | 
+0003 | 系统化支撑：
+0004 | 1. infer: 单木识别与多源高程 (CHM / DSM-DEM / 点云 LAS) 树高融合反演；
+0005 | 2. batch: 500公顷规模化大图批量批处理与实践应用报告自动生成；
+0006 | 3. invasion: 互花米草等外来入侵种连片面状斑块自动分割与面积统计；
+0007 | 4. info: 环境软硬件自检与算力状态巡检.
+0008 | """
+0009 | from __future__ import annotations
+0010 | 
+0011 | import os
+0012 | import sys
+0013 | 
+0014 | # 针对 Linux / WSL2 环境下 PyTorch CUDA 13 与 Python 3.12 虚拟内存碎片问题进行自动守护
+0015 | if sys.platform.startswith("linux") and os.environ.get("PYTHONMALLOC") != "malloc":
+0016 |     os.environ["PYTHONMALLOC"] = "malloc"
+0017 |     try:
+0018 |         os.execv(sys.executable, [sys.executable] + sys.argv)
+0019 |     except Exception:
+0020 |         pass
+0021 | 
+0022 | from pathlib import Path
+0023 | from typing import Optional
+0024 | import typer
+0025 | from rich.console import Console
+0026 | from rich.table import Table
+0027 | 
+0028 | from . import __system_name__, __system_short__, __version__
+0029 | from .config import load_config
+0030 | from .log import get_logger, setup_logger
+0031 | 
+0032 | app = typer.Typer(
+0033 |     name="mhi-cli",
+0034 |     help=f"{__system_name__} ({__system_short__}) 终端命令行工具集",
+0035 |     add_completion=False,
+0036 |     no_args_is_help=True,
+0037 | )
+0038 | console = Console()
+0039 | log = get_logger("cli")
+0040 | 
+0041 | @app.command(name="infer", help="单景影像红树林单木识别与多源株高融合反演")
+0042 | def infer(
+0043 |     image: str = typer.Argument(..., help="待解译的正射遥感影像路径 (GeoTIFF 格式)"),
+0044 |     output: str = typer.Option("outputs/infer", "--output", "-o", help="成果文件输出目录"),
+0045 |     weights: Optional[str] = typer.Option(None, "--weights", "-w", help="目标检测模型权重路径 (.pt)"),
+0046 |     conf: Optional[float] = typer.Option(None, "--conf", help="检测置信度阈值 (默认 0.25)"),
+0047 |     iou: Optional[float] = typer.Option(None, "--iou", help="跨切片 NMS IoU 阈值 (默认 0.60)"),
+0048 |     tile_size: Optional[int] = typer.Option(None, "--tile-size", "-s", help="大图切片尺寸 (默认 1024)"),
+0049 |     overlap: Optional[float] = typer.Option(None, "--overlap", "-r", help="切片重叠率 (默认 0.20)"),
+0050 |     # 多源高程反演参数
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 02 页 / 共 60 页 */
+/* ========================================================================= */
+0051 |     chm: Optional[str] = typer.Option(None, "--chm", help="CHM 冠层高度模型栅格路径 (.tif)"),
+0052 |     dsm: Optional[str] = typer.Option(None, "--dsm", help="DSM 表面高程栅格，与 --dem 配合差分求算树高"),
+0053 |     dem: Optional[str] = typer.Option(None, "--dem", help="DEM 裸地高程栅格，与 --dsm 配合差分求算树高"),
+0054 |     las: Optional[str] = typer.Option(None, "--las", help="激光雷达三维点云数据路径 (.las / .laz)"),
+0055 |     las_grid_size: Optional[float] = typer.Option(0.05, "--las-grid-size", help="点云网格化分辨率 (单位: 米，默认 0.05m)"),
+0056 |     # 输出格式
+0057 |     export_format: str = typer.Option("shp", "--export-format", "-f", help="矢量导出格式: shp / geojson / csv"),
+0058 |     config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
+0059 |     log_level: str = typer.Option("INFO", "--log-level", help="日志等级 (DEBUG / INFO / WARNING)"),
+0060 | ):
+0061 |     run_id = setup_logger(log_level=log_level)
+0062 |     cfg = load_config(config_file)
+0063 | 
+0064 |     from .pipeline.infer import run_single_inference
+0065 |     try:
+0066 |         summary = run_single_inference(
+0067 |             image_path=image,
+0068 |             output_dir=output,
+0069 |             config=cfg,
+0070 |             weights_path=weights,
+0071 |             conf_threshold=conf,
+0072 |             iou_threshold=iou,
+0073 |             tile_size=tile_size,
+0074 |             overlap_rate=overlap,
+0075 |             chm_path=chm,
+0076 |             dsm_path=dsm,
+0077 |             dem_path=dem,
+0078 |             las_path=las,
+0079 |             las_grid_size=las_grid_size,
+0080 |             export_format=export_format,
+0081 |             run_id=run_id,
+0082 |         )
+0083 | 
+0084 |         console.print("\n[bold green]✅ 单木识别与株高反演成功完成！[/bold green]")
+0085 |         table = Table(title=f"解译成果摘要 (作业ID: {summary.run_id})")
+0086 |         table.add_column("统计指标", style="cyan")
+0087 |         table.add_column("数值", style="magenta")
+0088 |         table.add_row("影像名称", summary.image_name)
+0089 |         table.add_row("覆盖物理面积", f"{summary.coverage_area_hm2 or 0:.3f} hm²")
+0090 |         table.add_row("检出植株总数", f"{summary.tree_count:,} 株")
+0091 |         table.add_row("平均种植密度", f"{summary.tree_density_per_hm2 or 0:.1f} 株/hm²")
+0092 |         if summary.tree_height_summary:
+0093 |             table.add_row("平均冠层高度", f"{summary.tree_height_summary.get('avg_height_m', '-')} m")
+0094 |             table.add_row("P95 代表株高", f"{summary.tree_height_summary.get('p95_height_m', '-')} m")
+0095 |         table.add_row("成果矢量路径", summary.vector_paths.get("vector", "-"))
+0096 |         table.add_row("属性表路径", summary.vector_paths.get("csv", "-"))
+0097 |         table.add_row("全流程处理耗时", f"{summary.elapsed_seconds:.2f} 秒")
+0098 |         console.print(table)
+0099 | 
+0100 |     except Exception as e:
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 03 页 / 共 60 页 */
+/* ========================================================================= */
+0101 |         log.exception("执行单木识别失败: {}", e)
+0102 |         console.print(f"[bold red]❌ 运行失败: {e}[/bold red]")
+0103 |         sys.exit(1)
+0104 | 
+0105 | @app.command(name="batch", help="500公顷规模化大图批处理与应用实践报告生成")
+0106 | def batch(
+0107 |     input_dir: str = typer.Argument(..., help="存放正射遥感影像的目录路径"),
+0108 |     output: str = typer.Option("outputs/batch_500ha", "--output", "-o", help="批量成果输出总目录"),
+0109 |     chm_dir: Optional[str] = typer.Option(None, "--chm-dir", help="同名 CHM 高程栅格存放目录 (可选)"),
+0110 |     dsm_dir: Optional[str] = typer.Option(None, "--dsm-dir", help="同名 DSM 表面高程存放目录 (可选)"),
+0111 |     dem_dir: Optional[str] = typer.Option(None, "--dem-dir", help="同名 DEM 裸地高程存放目录 (可选)"),
+0112 |     las_dir: Optional[str] = typer.Option(None, "--las-dir", help="同名激光点云 LAS/LAZ 存放目录 (可选)"),
+0113 |     check_invasion: bool = typer.Option(False, "--check-invasion/--no-invasion", help="是否联动执行互花米草外来入侵种大尺度斑块分割"),
+0114 |     invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="互花米草分割专用权重路径 (.pt)"),
+0115 |     invasion_tile_size: int = typer.Option(2048, "--invasion-tile-size", help="互花米草分割切片尺寸 (默认 2048)"),
+0116 |     glob: str = typer.Option("*.tif", "--glob", help="匹配文件通配符 (默认 *.tif)"),
+0117 |     generate_report: bool = typer.Option(True, "--generate-report/--no-report", help="是否自动生成实践总结报告"),
+0118 |     export_format: str = typer.Option("shp", "--export-format", "-f", help="导出矢量格式 (shp / geojson / csv)"),
+0119 |     config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
+0120 |     log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+0121 | ):
+0122 |     run_id = setup_logger(log_level=log_level)
+0123 |     cfg = load_config(config_file)
+0124 | 
+0125 |     from .pipeline.batch import run_batch_inference
+0126 |     try:
+0127 |         summaries = run_batch_inference(
+0128 |             input_dir=input_dir,
+0129 |             output_dir=output,
+0130 |             config=cfg,
+0131 |             chm_dir=chm_dir,
+0132 |             dsm_dir=dsm_dir,
+0133 |             dem_dir=dem_dir,
+0134 |             las_dir=las_dir,
+0135 |             check_invasion=check_invasion,
+0136 |             invasion_weights=invasion_weights,
+0137 |             invasion_tile_size=invasion_tile_size,
+0138 |             file_glob=glob,
+0139 |             export_format=export_format,
+0140 |             generate_report=generate_report,
+0141 |             run_id=run_id,
+0142 |         )
+0143 | 
+0144 |         total_area = sum(s.coverage_area_hm2 or 0.0 for s in summaries)
+0145 |         total_trees = sum(s.tree_count for s in summaries)
+0146 |         total_inv_area = sum(s.invasion_total_area_hm2 for s in summaries)
+0147 | 
+0148 |         console.print(f"\n[bold green]✅ 批量流水线执行完成！共处理 {len(summaries)} 景影像，累计覆盖面积: {total_area:.2f} hm²[/bold green]")
+0149 |         if total_area >= 500.0:
+0150 |             console.print("[bold yellow]🎉 恭喜！累计实践验证面积已突破 500 公顷考核指标！[/bold yellow]")
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 04 页 / 共 60 页 */
+/* ========================================================================= */
+0151 |         if check_invasion:
+0152 |             console.print(f"🌿 累计识别互花米草入侵总面积: [bold red]{total_inv_area:.4f} hm²[/bold red]")
+0153 |         if generate_report:
+0154 |             console.print(f"📄 实践应用报告已落盘: [cyan]{output}/红树林识别模型实践应用与数据处理报告.md[/cyan]")
+0155 | 
+0156 |     except Exception as e:
+0157 |         log.exception("执行批量处理流水线失败: {}", e)
+0158 |         console.print(f"[bold red]❌ 批量运行失败: {e}[/bold red]")
+0159 |         sys.exit(1)
+0160 | 
+0161 | @app.command(name="assess", help="单景正射遥感综合生态核查 (单木感知 + 株高反演 + 入侵种识别一体化)")
+0162 | def assess(
+0163 |     image: str = typer.Argument(..., help="待评估正射遥感影像路径 (.tif)"),
+0164 |     output: str = typer.Option("outputs/assessment", "--output", "-o", help="综合成果输出目录"),
+0165 |     weights: Optional[str] = typer.Option(None, "--weights", "-w", help="单木识别专用权重 (.pt)"),
+0166 |     invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="互花米草分割专用权重 (.pt)"),
+0167 |     chm: Optional[str] = typer.Option(None, "--chm", help="CHM 冠层高度模型栅格路径"),
+0168 |     dsm: Optional[str] = typer.Option(None, "--dsm", help="DSM 表面高程栅格路径"),
+0169 |     dem: Optional[str] = typer.Option(None, "--dem", help="DEM 裸地高程栅格路径"),
+0170 |     las: Optional[str] = typer.Option(None, "--las", help="激光点云 LAS/LAZ 路径"),
+0171 |     tile_size: int = typer.Option(1024, "--tile-size", help="单木检测切片尺寸"),
+0172 |     invasion_tile_size: int = typer.Option(2048, "--invasion-tile-size", help="入侵种分割切片尺寸"),
+0173 |     export_format: str = typer.Option("shp", "--export-format", "-f", help="导出矢量格式 (shp / geojson)"),
+0174 |     config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
+0175 |     log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+0176 | ):
+0177 |     run_id = setup_logger(log_level=log_level)
+0178 |     cfg = load_config(config_file)
+0179 | 
+0180 |     from .pipeline.infer import run_single_inference
+0181 |     from .invasion.segmenter import SpartinaSegmenter
+0182 |     from .report.renderer import EcologicalReportRenderer
+0183 | 
+0184 |     try:
+0185 |         # 1. 运行单木识别与株高反演
+0186 |         summary = run_single_inference(
+0187 |             image_path=image,
+0188 |             output_dir=output,
+0189 |             config=cfg,
+0190 |             weights_path=weights,
+0191 |             tile_size=tile_size,
+0192 |             chm_path=chm,
+0193 |             dsm_path=dsm,
+0194 |             dem_path=dem,
+0195 |             las_path=las,
+0196 |             export_format=export_format,
+0197 |             run_id=run_id,
+0198 |         )
+0199 | 
+0200 |         # 2. 运行互花米草斑块分割
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 05 页 / 共 60 页 */
+/* ========================================================================= */
+0201 |         inv_w = invasion_weights or cfg.invasion.weights
+0202 |         segmenter = SpartinaSegmenter(
+0203 |             weights_path=inv_w,
+0204 |             tile_size=invasion_tile_size or cfg.invasion.tile_size,
+0205 |             min_patch_area_m2=cfg.invasion.min_patch_area_m2,
+0206 |             conf_threshold=cfg.invasion.conf_threshold,
+0207 |         )
+0208 |         patches = segmenter.segment_image(
+0209 |             image_path=image,
+0210 |             output_dir=output,
+0211 |             export_format=export_format,
+0212 |         )
+0213 | 
+0214 |         summary.invasion_patch_count = len(patches)
+0215 |         summary.invasion_total_area_hm2 = sum(p.area_hm2 for p in patches)
+0216 |         if summary.coverage_area_hm2 and summary.coverage_area_hm2 > 0:
+0217 |             summary.invasion_ratio_percent = round(
+0218 |                 (summary.invasion_total_area_hm2 / summary.coverage_area_hm2) * 100.0, 2
+0219 |             )
+0220 | 
+0221 |         # 3. 输出单景生态评估卡片与报告
+0222 |         rep_file = Path(output) / f"{Path(image).stem}_ecological_assessment.md"
+0223 |         EcologicalReportRenderer.render_markdown_report(
+0224 |             summaries=[summary],
+0225 |             report_file=rep_file,
+0226 |             total_elapsed_seconds=summary.elapsed_seconds,
+0227 |             title=f"样区生态健康与营造林综合评估报告 - {Path(image).stem}",
+0228 |         )
+0229 | 
+0230 |         console.print(f"\n[bold green]✅ 单景综合生态核查完成！[/bold green]")
+0231 |         table = Table(title="样区综合生态体检报告")
+0232 |         table.add_column("核查维度", style="cyan")
+0233 |         table.add_column("解译指标", style="magenta")
+0234 |         table.add_column("评估结果", style="green")
+0235 | 
+0236 |         table.add_row("正射影像规格", f"{summary.width_px}x{summary.height_px} px", f"GSD: {summary.gsd_m:.3f}m | 覆盖: {summary.coverage_area_hm2:.2f}hm²")
+0237 |         table.add_row("红树林单木感知", f"{summary.tree_count:,} 株", f"密度: {summary.tree_density_per_hm2 or '-'} 株/hm²")
+0238 |         h_str = f"{summary.tree_height_summary.get('avg_height_m', '-')}m" if summary.tree_height_summary else "未反演"
+0239 |         table.add_row("营造林物理株高", h_str, "多源高程空间对齐")
+0240 |         table.add_row("互花米草入侵种", f"{len(patches)} 个斑块", f"总面积: {summary.invasion_total_area_hm2:.4f} hm² ({summary.invasion_ratio_percent:.2f}%)")
+0241 |         console.print(table)
+0242 |         console.print(f"📄 综合评估报告已生成: [cyan]{rep_file}[/cyan]")
+0243 | 
+0244 |     except Exception as e:
+0245 |         log.exception("综合生态核查失败: {}", e)
+0246 |         console.print(f"[bold red]❌ 评估失败: {e}[/bold red]")
+0247 |         sys.exit(1)
+0248 | 
+0249 | @app.command(name="invasion", help="互花米草 (外来入侵种) 连片面状斑块自动识别与面积量化")
+0250 | def invasion(
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 06 页 / 共 60 页 */
+/* ========================================================================= */
+0251 |     image: str = typer.Argument(..., help="待检测的外来入侵种正射影像路径 (.tif)"),
+0252 |     output: str = typer.Option("outputs/invasion", "--output", "-o", help="斑块矢量成果输出目录"),
+0253 |     weights: Optional[str] = typer.Option(None, "--weights", "-w", help="专用 YOLO-Seg 分割权重 (.pt，未指定时采用启发式先验基线)"),
+0254 |     min_area: float = typer.Option(10.0, "--min-area", help="过滤离散微小噪点的最小斑块面积门限 (平方米)"),
+0255 |     tile_size: int = typer.Option(2048, "--tile-size", "-s", help="大尺度切片边长 (默认 2048px，保留宏观边界上下文)"),
+0256 |     export_format: str = typer.Option("shp", "--export-format", "-f", help="斑块矢量图层格式 (shp / geojson)"),
+0257 |     log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+0258 | ):
+0259 |     setup_logger(log_level=log_level)
+0260 |     from .invasion.segmenter import SpartinaSegmenter
+0261 | 
+0262 |     try:
+0263 |         segmenter = SpartinaSegmenter(
+0264 |             weights_path=weights,
+0265 |             tile_size=tile_size,
+0266 |             min_patch_area_m2=min_area,
+0267 |         )
+0268 |         patches = segmenter.segment_image(
+0269 |             image_path=image,
+0270 |             output_dir=output,
+0271 |             export_format=export_format,
+0272 |         )
+0273 | 
+0274 |         total_m2 = sum(p.area_m2 for p in patches)
+0275 |         total_hm2 = sum(p.area_hm2 for p in patches)
+0276 | 
+0277 |         console.print("\n[bold green]✅ 互花米草斑块解译与面积统计完成！[/bold green]")
+0278 |         table = Table(title="互花米草入侵监测摘要")
+0279 |         table.add_column("指标", style="cyan")
+0280 |         table.add_column("数值", style="magenta")
+0281 |         table.add_row("检出斑块多边形数", f"{len(patches)} 个")
+0282 |         table.add_row("总受灾面积 (平方米)", f"{total_m2:,.2f} m²")
+0283 |         table.add_row("总受灾面积 (公顷)", f"{total_hm2:,.4f} hm²")
+0284 |         table.add_row("斑块 Shapefile 路径", f"{output}/{Path(image).stem}_spartina.shp")
+0285 |         console.print(table)
+0286 | 
+0287 |     except Exception as e:
+0288 |         log.exception("互花米草解译失败: {}", e)
+0289 |         console.print(f"[bold red]❌ 入侵种解译失败: {e}[/bold red]")
+0290 |         sys.exit(1)
+0291 | 
+0292 | @app.command(name="info", help="查看系统运行环境、计算硬件状态与各算法模块版本")
+0293 | def info():
+0294 |     import torch
+0295 |     import rasterio
+0296 | 
+0297 |     console.print(f"\n[bold green]{__system_name__} ({__system_short__})[/bold green]")
+0298 |     console.print(f"系统版本: v{__version__}\n")
+0299 | 
+0300 |     table = Table(title="系统计算环境巡检")
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 07 页 / 共 60 页 */
+/* ========================================================================= */
+0301 |     table.add_column("组件/依赖", style="cyan")
+0302 |     table.add_column("状态/版本", style="green")
+0303 | 
+0304 |     table.add_row("Python 运行时", sys.version.split()[0])
+0305 |     table.add_row("PyTorch 版本", torch.__version__)
+0306 |     table.add_row("CUDA GPU 加速", f"可用: {torch.cuda.get_device_name(0)}" if torch.cuda.is_available() else "未启用 (使用 CPU)")
+0307 |     table.add_row("Rasterio / GDAL", f"{rasterio.__version__} (GDAL {rasterio.__gdal_version__})")
+0308 | 
+0309 |     try:
+0310 |         import laspy
+0311 |         las_status = f"可用 (v{laspy.__version__})"
+0312 |     except ImportError:
+0313 |         las_status = "未安装"
+0314 |     table.add_row("LiDAR 点云解析 (laspy)", las_status)
+0315 | 
+0316 |     console.print(table)
+0317 | 
+0318 | def main():
+0319 |     app()
+0320 | 
+0321 | if __name__ == "__main__":
+0322 |     main()
+0323 | """配置管理与加载模块.
+0324 | 
+0325 | 支持从 YAML 文件、环境变量动态解析系统与算法超参数.
+0326 | """
+0327 | from __future__ import annotations
+0328 | 
+0329 | import os
+0330 | from pathlib import Path
+0331 | from typing import Any, Dict, Optional
+0332 | import yaml
+0333 | from pydantic import BaseModel, Field
+0334 | 
+0335 | class DetectionConfig(BaseModel):
+0336 |     weights: Optional[str] = ".4estDS/models/m07-yolo26x-7d20f-det-2cls-e152_baseM15.pt"
+0337 |     conf_threshold: float = 0.25
+0338 |     iou_threshold: float = 0.60
+0339 |     model_input: int = 1024
+0340 |     tile_size: int = 1024
+0341 |     overlap_rate: float = 0.20
+0342 |     device: Optional[str] = None
+0343 | 
+0344 | class HeightConfig(BaseModel):
+0345 |     max_valid_height: float = 15.0
+0346 |     min_valid_height: float = 0.10
+0347 |     height_stat: str = "p95"
+0348 |     las_grid_size: float = 0.05
+0349 |     dem_default_value: float = 0.0
+0350 |     morphology_window: int = 15
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 08 页 / 共 60 页 */
+/* ========================================================================= */
+0351 | 
+0352 | class InvasionConfig(BaseModel):
+0353 |     weights: Optional[str] = ".4estDS/models/m08-spartina-yolo26l-seg.pt"
+0354 |     tile_size: int = 2048
+0355 |     overlap_rate: float = 0.15
+0356 |     min_patch_area_m2: float = 10.0
+0357 |     conf_threshold: float = 0.30
+0358 | 
+0359 | class BatchConfig(BaseModel):
+0360 |     output_dir: str = "outputs"
+0361 |     generate_report: bool = True
+0362 |     export_format: str = "shp"
+0363 | 
+0364 | class SystemConfig(BaseModel):
+0365 |     name: str = "mds-HI"
+0366 |     log_level: str = "INFO"
+0367 |     log_dir: str = "logs"
+0368 | 
+0369 | class MhiAppConfig(BaseModel):
+0370 |     system: SystemConfig = Field(default_factory=SystemConfig)
+0371 |     detection: DetectionConfig = Field(default_factory=DetectionConfig)
+0372 |     height: HeightConfig = Field(default_factory=HeightConfig)
+0373 |     invasion: InvasionConfig = Field(default_factory=InvasionConfig)
+0374 |     batch: BatchConfig = Field(default_factory=BatchConfig)
+0375 | 
+0376 | def load_config(config_path: Optional[str | Path] = None) -> MhiAppConfig:
+0377 |     """载入配置文件，如未提供则依次检查环境变量与缺省配置文件."""
+0378 |     resolved_path = None
+0379 |     if config_path:
+0380 |         resolved_path = Path(config_path)
+0381 |     elif os.getenv("MHI_CONFIG"):
+0382 |         resolved_path = Path(os.environ["MHI_CONFIG"])
+0383 |     else:
+0384 |         # 默认寻找 configs/mhi_default.yaml
+0385 |         candidates = [
+0386 |             Path("configs/mhi_default.yaml"),
+0387 |             Path(__file__).resolve().parent.parent.parent / "configs" / "mhi_default.yaml",
+0388 |         ]
+0389 |         for candidate in candidates:
+0390 |             if candidate.exists():
+0391 |                 resolved_path = candidate
+0392 |                 break
+0393 | 
+0394 |     if resolved_path and resolved_path.exists():
+0395 |         with open(resolved_path, "r", encoding="utf-8") as f:
+0396 |             data = yaml.safe_load(f) or {}
+0397 |             return MhiAppConfig.model_validate(data)
+0398 | 
+0399 |     return MhiAppConfig()
+0400 | """核心数据结构与契约定义 (Data Contracts).
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 09 页 / 共 60 页 */
+/* ========================================================================= */
+0401 | 
+0402 | 采用现代化类型标注与 Pydantic 校验，与旧系统数据模型完全解耦，提供自解释的强类型表达.
+0403 | """
+0404 | from __future__ import annotations
+0405 | 
+0406 | from dataclasses import dataclass, field
+0407 | from typing import Any, Dict, List, Optional, Tuple
+0408 | from shapely.geometry import Polygon, MultiPolygon
+0409 | 
+0410 | @dataclass
+0411 | class DetectionBox:
+0412 |     """图像像素坐标系下的目标检测框."""
+0413 |     xmin: float
+0414 |     ymin: float
+0415 |     xmax: float
+0416 |     ymax: float
+0417 |     confidence: float
+0418 |     class_id: int
+0419 |     class_name: str
+0420 | 
+0421 |     @property
+0422 |     def width(self) -> float:
+0423 |         return max(0.0, self.xmax - self.xmin)
+0424 | 
+0425 |     @property
+0426 |     def height(self) -> float:
+0427 |         return max(0.0, self.ymax - self.ymin)
+0428 | 
+0429 |     @property
+0430 |     def center(self) -> Tuple[float, float]:
+0431 |         return (self.xmin + self.xmax) / 2.0, (self.ymin + self.ymax) / 2.0
+0432 | 
+0433 |     @property
+0434 |     def area_px(self) -> float:
+0435 |         return self.width * self.height
+0436 | 
+0437 | @dataclass
+0438 | class HeightMetrics:
+0439 |     """植株冠层与高度物理反演指标 (单位: 米)."""
+0440 |     h_max: float               # 95 分位代表高度 (消除突出异常尖刺)
+0441 |     h_mean: float              # 冠顶局部均值高度
+0442 |     h_std: float               # 局部冠层高度离散度
+0443 |     source: str                # 高度提取来源: 'chm' | 'dsm_dem' | 'las' | 'morphology'
+0444 |     raw_max: Optional[float] = None
+0445 |     pixel_count: int = 0
+0446 | 
+0447 | @dataclass
+0448 | class TreeObservation:
+0449 |     """单木观测成果实体，融合光谱识别、地理坐标与树高反演."""
+0450 |     tree_id: str
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 10 页 / 共 60 页 */
+/* ========================================================================= */
+0451 |     class_name: str
+0452 |     confidence: float
+0453 |     box_px: Tuple[float, float, float, float]    # (xmin, ymin, xmax, ymax) 像素坐标
+0454 |     center_geo: Optional[Tuple[float, float]] = None  # (lng/x, lat/y) 地理空间坐标
+0455 |     crown_geom_geo: Optional[Polygon] = None          # 树冠多边形 (地理坐标系)
+0456 |     crown_area_m2: Optional[float] = None            # 冠幅面积 (平方米)
+0457 |     crown_width_m: Optional[float] = None            # 冠幅地理宽度 (米)
+0458 |     crown_height_m: Optional[float] = None           # 冠幅地理长度 (米)
+0459 |     height_metrics: Optional[HeightMetrics] = None   # 树高反演结果
+0460 |     properties: Dict[str, Any] = field(default_factory=dict)
+0461 | 
+0462 | @dataclass
+0463 | class InvasionPatch:
+0464 |     """互花米草等外来入侵物种面状连片斑块."""
+0465 |     patch_id: str
+0466 |     species: str
+0467 |     confidence: float
+0468 |     area_m2: float
+0469 |     area_hm2: float
+0470 |     perimeter_m: float
+0471 |     polygon_geo: Polygon | MultiPolygon
+0472 |     properties: Dict[str, Any] = field(default_factory=dict)
+0473 | 
+0474 | @dataclass
+0475 | class RunSummary:
+0476 |     """单景影像综合监测解译报告."""
+0477 |     image_name: str
+0478 |     image_path: str
+0479 |     run_id: str
+0480 |     timestamp: str
+0481 |     width_px: int
+0482 |     height_px: int
+0483 |     gsd_m: Optional[float]
+0484 |     coverage_area_hm2: Optional[float]
+0485 |     crs_wkt: Optional[str]
+0486 | 
+0487 |     # 单木监测统计
+0488 |     tree_count: int = 0
+0489 |     tree_species_distribution: Dict[str, int] = field(default_factory=dict)
+0490 |     tree_density_per_hm2: Optional[float] = None
+0491 |     tree_height_summary: Dict[str, float] = field(default_factory=dict)
+0492 | 
+0493 |     # 入侵种监测统计
+0494 |     invasion_patch_count: int = 0
+0495 |     invasion_total_area_hm2: float = 0.0
+0496 |     invasion_ratio_percent: float = 0.0
+0497 | 
+0498 |     # 输出文件索引
+0499 |     vector_paths: Dict[str, str] = field(default_factory=dict)
+0500 |     elapsed_seconds: float = 0.0
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 11 页 / 共 60 页 */
+/* ========================================================================= */
+0501 | """企业级结构化日志体系.
+0502 | 
+0503 | 支持彩色终端输出、日志按天/按尺寸自动轮转、压缩归档与运行追踪标记 (run_id).
+0504 | 确保项目排查、异常复盘、审计溯源全程可查.
+0505 | """
+0506 | from __future__ import annotations
+0507 | 
+0508 | import os
+0509 | import sys
+0510 | import uuid
+0511 | from pathlib import Path
+0512 | from typing import Optional
+0513 | from loguru import logger
+0514 | 
+0515 | # 预设输出格式
+0516 | _CONSOLE_FORMAT = (
+0517 |     "<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | "
+0518 |     "<level>{level: <8}</level> | "
+0519 |     "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
+0520 |     "<level>{message}</level>"
+0521 | )
+0522 | 
+0523 | _FILE_FORMAT = (
+0524 |     "{time:YYYY-MM-DD HH:mm:ss.SSS} | "
+0525 |     "{level: <8} | "
+0526 |     "run_id={extra[run_id]} | "
+0527 |     "{name}:{function}:{line} - "
+0528 |     "{message}"
+0529 | )
+0530 | 
+0531 | _INITIALIZED = False
+0532 | 
+0533 | def setup_logger(
+0534 |     log_level: str = "INFO",
+0535 |     log_dir: Optional[str | Path] = None,
+0536 |     run_id: Optional[str] = None,
+0537 |     rotation: str = "50 MB",
+0538 |     retention: str = "30 days",
+0539 | ) -> str:
+0540 |     """初始化并配置全局企业级日志.
+0541 | 
+0542 |     Args:
+0543 |         log_level: 日志输出等级 (DEBUG, INFO, WARNING, ERROR)
+0544 |         log_dir: 日志持久化目录，默认为当前工作区 ./logs
+0545 |         run_id: 运行作业唯一标识，如未指定则自动生成短 UUID
+0546 |         rotation: 日志轮转规则 (默认 50MB)
+0547 |         retention: 日志保留周期 (默认 30 天)
+0548 | 
+0549 |     Returns:
+0550 |         str: 当前作业绑定的 run_id
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 12 页 / 共 60 页 */
+/* ========================================================================= */
+0551 |     """
+0552 |     global _INITIALIZED
+0553 | 
+0554 |     current_run_id = run_id or uuid.uuid4().hex[:8]
+0555 |     level_str = log_level.upper() if isinstance(log_level, str) else "INFO"
+0556 | 
+0557 |     # 清除原有 handler 防止重复添加
+0558 |     logger.remove()
+0559 | 
+0560 |     # 1. 终端输出（带色彩高亮）
+0561 |     logger.add(
+0562 |         sys.stderr,
+0563 |         level=level_str,
+0564 |         format=_CONSOLE_FORMAT,
+0565 |         colorize=True,
+0566 |         enqueue=True,
+0567 |     )
+0568 | 
+0569 |     # 2. 持久化日志文件
+0570 |     target_dir = Path(log_dir or "logs")
+0571 |     target_dir.mkdir(parents=True, exist_ok=True)
+0572 | 
+0573 |     log_file = target_dir / "mhi_{time:YYYY-MM-DD}.log"
+0574 |     logger.add(
+0575 |         str(log_file),
+0576 |         level="DEBUG",  # 文件始终记录 DEBUG 级别以备溯源
+0577 |         format=_FILE_FORMAT,
+0578 |         rotation=rotation,
+0579 |         retention=retention,
+0580 |         compression="zip",
+0581 |         encoding="utf-8",
+0582 |         enqueue=True,
+0583 |         backtrace=True,
+0584 |         diagnose=True,
+0585 |     )
+0586 | 
+0587 |     # 绑定全局 extra
+0588 |     logger.configure(extra={"run_id": current_run_id, "module": "root"})
+0589 |     _INITIALIZED = True
+0590 | 
+0591 |     logger.info(
+0592 |         "【系统日志启动】系统=mds-HI 级别={} 轮转={} 保留={} run_id={}",
+0593 |         level_str, rotation, retention, current_run_id
+0594 |     )
+0595 |     return current_run_id
+0596 | 
+0597 | def get_logger(module_name: Optional[str] = None):
+0598 |     """获取带上下文的 logger 实例."""
+0599 |     if not _INITIALIZED:
+0600 |         setup_logger()
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 13 页 / 共 60 页 */
+/* ========================================================================= */
+0601 |     return logger.bind(module=module_name or "root")
+0602 | """地理空间计算与坐标几何工具库 (geo_calc).
+0603 | 
+0604 | 提供高精度的像元物理尺寸(GSD)、投影/经纬度换算、多边形面积/周长及景观生态学形状指数计算.
+0605 | """
+0606 | from __future__ import annotations
+0607 | 
+0608 | import math
+0609 | from typing import Tuple, Union
+0610 | from rasterio.crs import CRS
+0611 | from rasterio.transform import Affine, xy
+0612 | from shapely.geometry import Polygon, MultiPolygon
+0613 | from shapely.validation import make_valid
+0614 | 
+0615 | # WGS84 纬度 1 度近似物理距离 (米)
+0616 | METERS_PER_DEGREE_LAT = 111320.0
+0617 | 
+0618 | def compute_pixel_resolution(
+0619 |     transform: Affine,
+0620 |     crs: CRS | None,
+0621 |     width: int,
+0622 |     height: int,
+0623 | ) -> Tuple[float, float, float]:
+0624 |     """计算栅格影像像元的物理分辨率与单像元物理面积 (m²).
+0625 | 
+0626 |     Args:
+0627 |         transform: 仿射变换矩阵
+0628 |         crs: 坐标参考系统
+0629 |         width: 影像像素宽
+0630 |         height: 影像像素高
+0631 | 
+0632 |     Returns:
+0633 |         Tuple[float, float, float]: (gsd_x_m, gsd_y_m, pixel_area_m2)
+0634 |     """
+0635 |     res_x = abs(transform.a)
+0636 |     res_y = abs(transform.e)
+0637 | 
+0638 |     if crs and crs.is_geographic:
+0639 |         # 经纬度地理坐标系 (如 EPSG:4326)，需按中心纬度余弦换算为米
+0640 |         _, center_lat = xy(transform, height // 2, width // 2)
+0641 |         lat_rad = math.radians(center_lat)
+0642 |         cos_lat = max(math.cos(lat_rad), 1e-6)
+0643 | 
+0644 |         gsd_x = res_x * METERS_PER_DEGREE_LAT * cos_lat
+0645 |         gsd_y = res_y * METERS_PER_DEGREE_LAT
+0646 |     else:
+0647 |         # 投影坐标系 (如 UTM / CGCS2000 高斯克吕格投影，单位本身即为米)
+0648 |         gsd_x = res_x
+0649 |         gsd_y = res_y
+0650 | 
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 14 页 / 共 60 页 */
+/* ========================================================================= */
+0651 |     pixel_area_m2 = gsd_x * gsd_y
+0652 |     return gsd_x, gsd_y, pixel_area_m2
+0653 | 
+0654 | def calculate_polygon_metrics(
+0655 |     geom: Union[Polygon, MultiPolygon],
+0656 |     crs: CRS | None,
+0657 |     center_lat: float = 23.5,
+0658 | ) -> Tuple[float, float, float]:
+0659 |     """计算地理多边形的物理面积(m²)、周长(m)及景观形状指数(Shape Index).
+0660 | 
+0661 |     形状指数 (Shape Index): P / (2 * sqrt(pi * A))
+0662 |     - 圆形斑块形状指数 = 1.0 (最紧凑)
+0663 |     - 形状指数越高，表明边缘越曲折、呈带状或碎片化蔓延扩散
+0664 | 
+0665 |     Args:
+0666 |         geom: Shapely 多边形几何
+0667 |         crs: 坐标参考系统
+0668 |         center_lat: 中心纬度 (用于经纬度坐标换算米制)
+0669 | 
+0670 |     Returns:
+0671 |         Tuple[float, float, float]: (area_m2, perimeter_m, shape_index)
+0672 |     """
+0673 |     if not geom.is_valid:
+0674 |         geom = make_valid(geom)
+0675 | 
+0676 |     raw_area = geom.area
+0677 |     raw_length = geom.length
+0678 | 
+0679 |     if crs and crs.is_geographic:
+0680 |         lat_rad = math.radians(center_lat)
+0681 |         cos_lat = max(math.cos(lat_rad), 1e-6)
+0682 |         # 经度距离系数与纬度距离系数
+0683 |         m_x = METERS_PER_DEGREE_LAT * cos_lat
+0684 |         m_y = METERS_PER_DEGREE_LAT
+0685 | 
+0686 |         # 面积换算
+0687 |         area_m2 = raw_area * m_x * m_y
+0688 |         # 周长近似换算
+0689 |         avg_scale = (m_x + m_y) / 2.0
+0690 |         perimeter_m = raw_length * avg_scale
+0691 |     else:
+0692 |         area_m2 = raw_area
+0693 |         perimeter_m = raw_length
+0694 | 
+0695 |     # 计算景观形状指数
+0696 |     if area_m2 > 1e-6:
+0697 |         shape_index = perimeter_m / (2.0 * math.sqrt(math.pi * area_m2))
+0698 |     else:
+0699 |         shape_index = 1.0
+0700 | 
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 15 页 / 共 60 页 */
+/* ========================================================================= */
+0701 |     return max(0.0, area_m2), max(0.0, perimeter_m), shape_index
+0702 | 
+0703 | def pixel_box_to_geo_polygon(
+0704 |     box_px: Tuple[float, float, float, float],
+0705 |     transform: Affine,
+0706 | ) -> Polygon:
+0707 |     """将像元坐标检测框 (xmin, ymin, xmax, ymax) 转换为地理空间多边形."""
+0708 |     xmin, ymin, xmax, ymax = box_px
+0709 |     x_coords = [xmin, xmax, xmax, xmin, xmin]
+0710 |     y_coords = [ymin, ymin, ymax, ymax, ymin]
+0711 | 
+0712 |     geo_coords = []
+0713 |     for px, py in zip(x_coords, y_coords):
+0714 |         gx, gy = transform * (px, py)
+0715 |         geo_coords.append((gx, gy))
+0716 | 
+0717 |     return Polygon(geo_coords)
+0718 | """遥感栅格 I/O 与元数据解析工具库 (raster_io).
+0719 | 
+0720 | 提供遥感正射影像、高程栅格的元数据安全读取、局部窗口裁切与植被指数计算.
+0721 | """
+0722 | from __future__ import annotations
+0723 | 
+0724 | from dataclasses import dataclass
+0725 | from pathlib import Path
+0726 | from typing import Optional, Tuple
+0727 | import numpy as np
+0728 | import rasterio
+0729 | from rasterio.crs import CRS
+0730 | from rasterio.transform import Affine
+0731 | from rasterio.windows import Window
+0732 | 
+0733 | from .geo_calc import compute_pixel_resolution
+0734 | 
+0735 | @dataclass
+0736 | class RasterMetadata:
+0737 |     """栅格影像元数据实体."""
+0738 |     path: Path
+0739 |     width: int
+0740 |     height: int
+0741 |     count: int
+0742 |     dtype: str
+0743 |     crs: Optional[CRS]
+0744 |     transform: Affine
+0745 |     nodata: Optional[float]
+0746 |     gsd_x_m: float
+0747 |     gsd_y_m: float
+0748 |     pixel_area_m2: float
+0749 |     coverage_area_hm2: float
+0750 |     is_geographic: bool
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 16 页 / 共 60 页 */
+/* ========================================================================= */
+0751 | 
+0752 | def read_raster_metadata(image_path: str | Path) -> RasterMetadata:
+0753 |     """安全读取遥感栅格基础元数据与物理空间属性."""
+0754 |     img_p = Path(image_path)
+0755 |     if not img_p.exists():
+0756 |         raise FileNotFoundError(f"栅格影像文件不存在: {img_p}")
+0757 | 
+0758 |     with rasterio.open(img_p) as src:
+0759 |         w, h = src.width, src.height
+0760 |         crs = src.crs
+0761 |         transform = src.transform
+0762 |         count = src.count
+0763 |         dtype = str(src.dtypes[0])
+0764 |         nodata = src.nodata
+0765 | 
+0766 |         gsd_x, gsd_y, px_area = compute_pixel_resolution(transform, crs, w, h)
+0767 |         coverage_hm2 = (w * h * px_area) / 10000.0
+0768 |         is_geo = crs.is_geographic if crs else False
+0769 | 
+0770 |     return RasterMetadata(
+0771 |         path=img_p,
+0772 |         width=w,
+0773 |         height=h,
+0774 |         count=count,
+0775 |         dtype=dtype,
+0776 |         crs=crs,
+0777 |         transform=transform,
+0778 |         nodata=nodata,
+0779 |         gsd_x_m=gsd_x,
+0780 |         gsd_y_m=gsd_y,
+0781 |         pixel_area_m2=px_area,
+0782 |         coverage_area_hm2=coverage_hm2,
+0783 |         is_geographic=is_geo,
+0784 |     )
+0785 | 
+0786 | def compute_exg_index(
+0787 |     rgb_arr: np.ndarray,
+0788 |     scale_to_255: bool = False,
+0789 | ) -> np.ndarray:
+0790 |     """计算可见光超绿植被指数 (Excess Green Index, EXG).
+0791 | 
+0792 |     EXG = 2 * G - R - B
+0793 |     用于在纯 RGB 影像中快速区分绿色冠层/植被与潮滩水体泥沙.
+0794 | 
+0795 |     Args:
+0796 |         rgb_arr: 形状为 (C, H, W) 或 (H, W, C) 的三通道数组，通道顺序为 R, G, B
+0797 |         scale_to_255: 是否缩放为 0-255 uint8
+0798 | 
+0799 |     Returns:
+0800 |         np.ndarray: EXG 栅格矩阵 (H, W)
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 17 页 / 共 60 页 */
+/* ========================================================================= */
+0801 |     """
+0802 |     if rgb_arr.ndim != 3:
+0803 |         raise ValueError(f"输入数组必须为 3 通道遥感影像，当前维度为: {rgb_arr.shape}")
+0804 | 
+0805 |     if rgb_arr.shape[0] in (3, 4):  # (C, H, W)
+0806 |         r = rgb_arr[0].astype(np.float32)
+0807 |         g = rgb_arr[1].astype(np.float32)
+0808 |         b = rgb_arr[2].astype(np.float32)
+0809 |     else:  # (H, W, C)
+0810 |         r = rgb_arr[:, :, 0].astype(np.float32)
+0811 |         g = rgb_arr[:, :, 1].astype(np.float32)
+0812 |         b = rgb_arr[:, :, 2].astype(np.float32)
+0813 | 
+0814 |     exg = 2.0 * g - r - b
+0815 | 
+0816 |     if scale_to_255:
+0817 |         # 稳健归一化
+0818 |         p2, p98 = np.percentile(exg, (2, 98))
+0819 |         denom = max(p98 - p2, 1e-5)
+0820 |         clipped = np.clip((exg - p2) / denom * 255.0, 0, 255).astype(np.uint8)
+0821 |         return clipped
+0822 | 
+0823 |     return exg
+0824 | """超大正射遥感影像滑动窗口切片与边界融合引擎 (SlidingWindowTiler).
+0825 | 
+0826 | 支持超大 TIF 图像在内存受限场景下的分块推断与无缝边界 NMS 聚合.
+0827 | """
+0828 | from __future__ import annotations
+0829 | 
+0830 | from typing import Generator, List, Tuple
+0831 | import numpy as np
+0832 | import rasterio
+0833 | from rasterio.windows import Window
+0834 | 
+0835 | from ..contracts import DetectionBox
+0836 | from ..log import get_logger
+0837 | 
+0838 | log = get_logger("tiler")
+0839 | 
+0840 | def compute_iou(box1: DetectionBox, box2: DetectionBox) -> float:
+0841 |     """计算两个绝对像素框的交并比 (IoU)."""
+0842 |     xx1 = max(box1.xmin, box2.xmin)
+0843 |     yy1 = max(box1.ymin, box2.ymin)
+0844 |     xx2 = min(box1.xmax, box2.xmax)
+0845 |     yy2 = min(box1.ymax, box2.ymax)
+0846 | 
+0847 |     w = max(0.0, xx2 - xx1)
+0848 |     h = max(0.0, yy2 - yy1)
+0849 |     intersection = w * h
+0850 | 
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 18 页 / 共 60 页 */
+/* ========================================================================= */
+0851 |     union = box1.area_px + box2.area_px - intersection
+0852 |     if union <= 0:
+0853 |         return 0.0
+0854 |     return intersection / union
+0855 | 
+0856 | def apply_nms(boxes: List[DetectionBox], iou_threshold: float = 0.5) -> List[DetectionBox]:
+0857 |     """对跨切片收集的所有检测框执行非极大值抑制 (NMS)."""
+0858 |     if not boxes:
+0859 |         return []
+0860 | 
+0861 |     # 按置信度降序排序
+0862 |     sorted_boxes = sorted(boxes, key=lambda b: b.confidence, reverse=True)
+0863 |     keep: List[DetectionBox] = []
+0864 | 
+0865 |     while sorted_boxes:
+0866 |         best = sorted_boxes.pop(0)
+0867 |         keep.append(best)
+0868 |         sorted_boxes = [
+0869 |             b for b in sorted_boxes
+0870 |             if compute_iou(best, b) < iou_threshold
+0871 |         ]
+0872 |     return keep
+0873 | 
+0874 | class SlidingWindowTiler:
+0875 |     """大图切片流式生成与融合器."""
+0876 | 
+0877 |     def __init__(
+0878 |         self,
+0879 |         tile_size: int = 1024,
+0880 |         overlap_rate: float = 0.20,
+0881 |         max_nodata_ratio: float = 0.85,
+0882 |     ):
+0883 |         self.tile_size = tile_size
+0884 |         self.overlap_rate = overlap_rate
+0885 |         self.step = int(round(tile_size * (1.0 - overlap_rate)))
+0886 |         self.max_nodata_ratio = max_nodata_ratio
+0887 | 
+0888 |     def generate_windows(
+0889 |         self,
+0890 |         width: int,
+0891 |         height: int,
+0892 |     ) -> List[Window]:
+0893 |         """计算全图覆盖的栅格窗口列表."""
+0894 |         windows = []
+0895 |         y = 0
+0896 |         while y < height:
+0897 |             h_curr = min(self.tile_size, height - y)
+0898 |             x = 0
+0899 |             while x < width:
+0900 |                 w_curr = min(self.tile_size, width - x)
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 19 页 / 共 60 页 */
+/* ========================================================================= */
+0901 |                 windows.append(Window(col_off=x, row_off=y, width=w_curr, height=h_curr))
+0902 |                 if x + w_curr >= width:
+0903 |                     break
+0904 |                 x += self.step
+0905 |             if y + h_curr >= height:
+0906 |                 break
+0907 |             y += self.step
+0908 |         return windows
+0909 | 
+0910 |     def is_tile_valid(
+0911 |         self,
+0912 |         patch: np.ndarray,
+0913 |         nodata_val: float | None = None,
+0914 |     ) -> bool:
+0915 |         """快速筛除全黑、全白或大面积 nodata 的无效潮滩/背景子图."""
+0916 |         if patch.size == 0:
+0917 |             return False
+0918 | 
+0919 |         # 若提供了 nodata
+0920 |         if nodata_val is not None:
+0921 |             if np.isnan(nodata_val):
+0922 |                 invalid_ratio = np.mean(np.isnan(patch))
+0923 |             else:
+0924 |                 invalid_ratio = np.mean(patch == nodata_val)
+0925 |             if invalid_ratio > self.max_nodata_ratio:
+0926 |                 return False
+0927 | 
+0928 |         # 若是 4 通道且有 Alpha
+0929 |         if patch.ndim == 3 and patch.shape[2] == 4:
+0930 |             alpha = patch[:, :, 3]
+0931 |             if np.mean(alpha == 0) > self.max_nodata_ratio:
+0932 |                 return False
+0933 | 
+0934 |         # 检查全黑/近全黑背景
+0935 |         if np.mean(patch == 0) > self.max_nodata_ratio:
+0936 |             return False
+0937 | 
+0938 |         return True
+0939 | """红树营造林单木目标检测器 (TreeDetector).
+0940 | 
+0941 | 深度封装 Ultralytics 官方 YOLO 前向接口，进行工程级脱敏与规范重塑：
+0942 | 1. 自动选择最佳算力后端 (CUDA / MPS / CPU)；
+0943 | 2. 规整切片批次输入并返回强类型 DetectionBox 列表；
+0944 | 3. 严格显存/内存垃圾回收，避免大批量作业内存膨胀.
+0945 | """
+0946 | from __future__ import annotations
+0947 | 
+0948 | import gc
+0949 | from pathlib import Path
+0950 | from typing import List, Optional, Sequence, Union
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 20 页 / 共 60 页 */
+/* ========================================================================= */
+0951 | import numpy as np
+0952 | import torch
+0953 | from ultralytics import YOLO
+0954 | 
+0955 | from ..contracts import DetectionBox
+0956 | from ..log import get_logger
+0957 | 
+0958 | log = get_logger("detector")
+0959 | 
+0960 | class TreeDetector:
+0961 |     """红树林单木高精度检测引擎."""
+0962 | 
+0963 |     def __init__(
+0964 |         self,
+0965 |         weights_path: str | Path,
+0966 |         conf_threshold: float = 0.25,
+0967 |         iou_threshold: float = 0.60,
+0968 |         model_input: int = 1024,
+0969 |         device: Optional[str] = None,
+0970 |     ):
+0971 |         self.weights_path = Path(weights_path)
+0972 |         self.conf_threshold = conf_threshold
+0973 |         self.iou_threshold = iou_threshold
+0974 |         self.model_input = model_input
+0975 | 
+0976 |         if not self.weights_path.exists():
+0977 |             raise FileNotFoundError(f"找不到指定的模型权重文件: {self.weights_path}")
+0978 | 
+0979 |         # 硬件设备解析
+0980 |         if device is not None:
+0981 |             self.device = device
+0982 |         elif torch.cuda.is_available():
+0983 |             self.device = "cuda:0"
+0984 |         else:
+0985 |             self.device = "cpu"
+0986 | 
+0987 |         log.info(
+0988 |             "加载检测模型: 路径='{}' 设备='{}' 输入尺寸={} 置信度阈值={:.2f}",
+0989 |             self.weights_path.name, self.device, self.model_input, self.conf_threshold
+0990 |         )
+0991 |         self._model = YOLO(str(self.weights_path))
+0992 |         self.class_names = self._model.names
+0993 | 
+0994 |     def predict_patch(
+0995 |         self,
+0996 |         patch: np.ndarray,
+0997 |         offset_x: float = 0.0,
+0998 |         offset_y: float = 0.0,
+0999 |     ) -> List[DetectionBox]:
+1000 |         """对单个图像切片进行推理，并映射回全局像素坐标.
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 21 页 / 共 60 页 */
+/* ========================================================================= */
+1001 | 
+1002 |         Args:
+1003 |             patch: HxWxC 格式的 RGB/BGR 图像矩阵
+1004 |             offset_x: 切片左上角在全图中的 X 偏移 (像素)
+1005 |             offset_y: 切片左上角在全图中的 Y 偏移 (像素)
+1006 | 
+1007 |         Returns:
+1008 |             List[DetectionBox]: 检测到的单木目标列表 (已换算为全图绝对像素坐标)
+1009 |         """
+1010 |         results = self._model.predict(
+1011 |             source=patch,
+1012 |             imgsz=self.model_input,
+1013 |             conf=self.conf_threshold,
+1014 |             iou=self.iou_threshold,
+1015 |             device=self.device,
+1016 |             verbose=False,
+1017 |         )
+1018 | 
+1019 |         detections: List[DetectionBox] = []
+1020 |         if not results:
+1021 |             return detections
+1022 | 
+1023 |         r = results[0]
+1024 |         if r.boxes is None or len(r.boxes) == 0:
+1025 |             return detections
+1026 | 
+1027 |         xyxy = r.boxes.xyxy.cpu().numpy()
+1028 |         confs = r.boxes.conf.cpu().numpy()
+1029 |         classes = r.boxes.cls.cpu().numpy().astype(int)
+1030 | 
+1031 |         for box, conf, cls_id in zip(xyxy, confs, classes):
+1032 |             cls_name = self.class_names.get(cls_id, str(cls_id))
+1033 |             detections.append(
+1034 |                 DetectionBox(
+1035 |                     xmin=float(box[0] + offset_x),
+1036 |                     ymin=float(box[1] + offset_y),
+1037 |                     xmax=float(box[2] + offset_x),
+1038 |                     ymax=float(box[3] + offset_y),
+1039 |                     confidence=float(conf),
+1040 |                     class_id=int(cls_id),
+1041 |                     class_name=cls_name,
+1042 |                 )
+1043 |             )
+1044 |         return detections
+1045 | 
+1046 |     def release(self):
+1047 |         """显式释放模型权重占用的显存/内存."""
+1048 |         if hasattr(self, "_model"):
+1049 |             del self._model
+1050 |         if torch.cuda.is_available():
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 22 页 / 共 60 页 */
+/* ========================================================================= */
+1051 |             torch.cuda.empty_cache()
+1052 |         gc.collect()
+1053 | """栅格高程计算算子 (CHM, DSM, DEM).
+1054 | 
+1055 | 提供微秒级矩阵级差分、形态学底面滤波与高程异常值规整.
+1056 | """
+1057 | from __future__ import annotations
+1058 | 
+1059 | from pathlib import Path
+1060 | from typing import Optional, Tuple
+1061 | import numpy as np
+1062 | import rasterio
+1063 | from rasterio.warp import reproject, Resampling
+1064 | from scipy.ndimage import minimum_filter
+1065 | 
+1066 | from ..log import get_logger
+1067 | 
+1068 | log = get_logger("chm_ops")
+1069 | 
+1070 | def load_elevation_raster(raster_path: str | Path) -> Tuple[np.ndarray, rasterio.Affine, rasterio.crs.CRS, Optional[float]]:
+1071 |     """读取单波段高程栅格文件 (GeoTIFF)，返回 (array, transform, crs, nodata)."""
+1072 |     with rasterio.open(raster_path) as src:
+1073 |         arr = src.read(1).astype("float32")
+1074 |         nodata = src.nodata
+1075 |         if nodata is not None:
+1076 |             arr[arr == np.float32(nodata)] = np.nan
+1077 |         return arr, src.transform, src.crs, nodata
+1078 | 
+1079 | def compute_chm_from_dsm_dem(
+1080 |     dsm_arr: np.ndarray,
+1081 |     dem_arr: np.ndarray,
+1082 |     max_valid_height: float = 15.0,
+1083 |     min_valid_height: float = 0.05,
+1084 | ) -> np.ndarray:
+1085 |     """由 DSM 与 DEM 计算标准冠层高度模型 (CHM = DSM - DEM).
+1086 | 
+1087 |     Args:
+1088 |         dsm_arr: 带有地物表面绝对高程的矩阵
+1089 |         dem_arr: 裸地基底高程矩阵 (尺寸必须与 dsm_arr 严格对齐)
+1090 |         max_valid_height: 最大有效物理株高，超出视为异常噪点截断
+1091 |         min_valid_height: 最小有效物理高度，低于此值置为 0.0
+1092 | 
+1093 |     Returns:
+1094 |         np.ndarray: 清洁后的 CHM 栅格矩阵 (float32)
+1095 |     """
+1096 |     if dsm_arr.shape != dem_arr.shape:
+1097 |         raise ValueError(f"DSM 与 DEM 尺寸不一致: {dsm_arr.shape} vs {dem_arr.shape}")
+1098 | 
+1099 |     # 差分运算，忽略非法 NaN 警告
+1100 |     with np.errstate(invalid="ignore"):
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 23 页 / 共 60 页 */
+/* ========================================================================= */
+1101 |         chm = dsm_arr - dem_arr
+1102 |         chm = np.where(np.isnan(chm), 0.0, chm)
+1103 |         # 负值截断为 0 (红树林立地潮滩无负高程地物)
+1104 |         chm = np.maximum(0.0, chm)
+1105 |         # 过滤过低杂波
+1106 |         chm = np.where(chm < min_valid_height, 0.0, chm)
+1107 |         # 截断异常突变高程尖刺
+1108 |         chm = np.minimum(chm, max_valid_height)
+1109 | 
+1110 |     return chm.astype("float32")
+1111 | 
+1112 | def estimate_chm_from_dsm(
+1113 |     dsm_arr: np.ndarray,
+1114 |     window_size: int = 21,
+1115 |     max_valid_height: float = 15.0,
+1116 | ) -> np.ndarray:
+1117 |     """当仅具备 DSM 时，采用基于形态学最小值的局部移动窗口估算裸露滩涂底面并合成 CHM."""
+1118 |     log.info("仅提供 DSM 数据，启用形态学局部窗口(size={})拟合估计地表 DEM...", window_size)
+1119 |     dsm_clean = np.where(np.isnan(dsm_arr), 0.0, dsm_arr)
+1120 |     # 利用灰度形态学腐蚀/最小滤波提取背景底面高程
+1121 |     dem_est = minimum_filter(dsm_clean, size=window_size)
+1122 |     return compute_chm_from_dsm_dem(dsm_clean, dem_est, max_valid_height=max_valid_height)
+1123 | """营造林单木株高反演评估器 (TreeHeightEstimator).
+1124 | 
+1125 | 将多源高程数据（CHM / DSM-DEM / 激光点云）与二维检测框空间对齐，
+1126 | 反演单木株高结构指标 (H95, Hmean, Hstd) 与林木生长阶段分级.
+1127 | """
+1128 | from __future__ import annotations
+1129 | 
+1130 | from pathlib import Path
+1131 | from typing import List, Optional, Tuple, Union
+1132 | import numpy as np
+1133 | import rasterio
+1134 | from rasterio.transform import rowcol, xy
+1135 | from rasterio.warp import reproject, Resampling
+1136 | 
+1137 | from ..contracts import DetectionBox, HeightMetrics, TreeObservation
+1138 | from ..log import get_logger
+1139 | from .chm_ops import compute_chm_from_dsm_dem, estimate_chm_from_dsm, load_elevation_raster
+1140 | from .las_ops import rasterize_las_to_chm
+1141 | 
+1142 | log = get_logger("estimator")
+1143 | 
+1144 | class TreeHeightEstimator:
+1145 |     """多源高程驱动的营造林单木树高反演核心类."""
+1146 | 
+1147 |     def __init__(
+1148 |         self,
+1149 |         chm_arr: np.ndarray,
+1150 |         transform: rasterio.Affine,
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 24 页 / 共 60 页 */
+/* ========================================================================= */
+1151 |         crs: rasterio.crs.CRS,
+1152 |         source_name: str,
+1153 |         min_valid_height: float = 0.10,
+1154 |         max_valid_height: float = 15.0,
+1155 |     ):
+1156 |         self.chm_arr = chm_arr
+1157 |         self.transform = transform
+1158 |         self.crs = crs
+1159 |         self.source_name = source_name
+1160 |         self.min_valid_height = min_valid_height
+1161 |         self.max_valid_height = max_valid_height
+1162 | 
+1163 |     @classmethod
+1164 |     def from_inputs(
+1165 |         cls,
+1166 |         chm_path: Optional[str | Path] = None,
+1167 |         dsm_path: Optional[str | Path] = None,
+1168 |         dem_path: Optional[str | Path] = None,
+1169 |         las_path: Optional[str | Path] = None,
+1170 |         las_grid_size: float = 0.05,
+1171 |         min_valid_height: float = 0.10,
+1172 |         max_valid_height: float = 15.0,
+1173 |     ) -> Optional["TreeHeightEstimator"]:
+1174 |         """智能解析多源高程输入并自动构建 Estimator 实例."""
+1175 |         # 1. 优先使用直接提供的 CHM
+1176 |         if chm_path and Path(chm_path).exists():
+1177 |             log.info("构建高程反演器: 采用直接输入 CHM 栅格 '{}'", Path(chm_path).name)
+1178 |             arr, transform, crs, _ = load_elevation_raster(chm_path)
+1179 |             clean_chm = np.where(np.isnan(arr), 0.0, arr)
+1180 |             clean_chm = np.clip(clean_chm, 0.0, max_valid_height)
+1181 |             return cls(clean_chm, transform, crs, "chm", min_valid_height, max_valid_height)
+1182 | 
+1183 |         # 2. 激光点云 LAS / LAZ
+1184 |         if las_path and Path(las_path).exists():
+1185 |             log.info("构建高程反演器: 采用三维激光点云 '{}'", Path(las_path).name)
+1186 |             arr, transform, epsg = rasterize_las_to_chm(
+1187 |                 las_path, grid_size=las_grid_size, max_valid_height=max_valid_height
+1188 |             )
+1189 |             crs = rasterio.crs.CRS.from_epsg(epsg)
+1190 |             return cls(arr, transform, crs, "las", min_valid_height, max_valid_height)
+1191 | 
+1192 |         # 3. DSM + DEM 差分模式
+1193 |         if dsm_path and Path(dsm_path).exists():
+1194 |             dsm_p = Path(dsm_path)
+1195 |             dsm_arr, dsm_tf, dsm_crs, _ = load_elevation_raster(dsm_p)
+1196 | 
+1197 |             if dem_path and Path(dem_path).exists():
+1198 |                 dem_p = Path(dem_path)
+1199 |                 log.info("构建高程反演器: 采用 DSM ('{}') - DEM ('{}') 双栅格差分", dsm_p.name, dem_p.name)
+1200 |                 dem_arr, dem_tf, dem_crs, _ = load_elevation_raster(dem_p)
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 25 页 / 共 60 页 */
+/* ========================================================================= */
+1201 | 
+1202 |                 # 若 DEM 尺寸或投影不一致，自动重采样对齐至 DSM 网格
+1203 |                 if dem_arr.shape != dsm_arr.shape or dem_tf != dsm_tf or dem_crs != dsm_crs:
+1204 |                     log.info("DEM 与 DSM 网格未对齐，执行空间双线性重采样对齐...")
+1205 |                     aligned_dem = np.full_like(dsm_arr, np.nan, dtype=np.float32)
+1206 |                     reproject(
+1207 |                         source=dem_arr,
+1208 |                         destination=aligned_dem,
+1209 |                         src_transform=dem_tf,
+1210 |                         src_crs=dem_crs,
+1211 |                         dst_transform=dsm_tf,
+1212 |                         dst_crs=dsm_crs,
+1213 |                         resampling=Resampling.bilinear,
+1214 |                     )
+1215 |                     dem_arr = aligned_dem
+1216 | 
+1217 |                 chm = compute_chm_from_dsm_dem(dsm_arr, dem_arr, max_valid_height=max_valid_height, min_valid_height=min_valid_height)
+1218 |                 return cls(chm, dsm_tf, dsm_crs, "dsm_dem", min_valid_height, max_valid_height)
+1219 |             else:
+1220 |                 # 仅有 DSM 时采用形态学估算
+1221 |                 log.info("构建高程反演器: 仅提供 DSM，采用自适应形态学滤波拟合地表 DEM")
+1222 |                 chm = estimate_chm_from_dsm(dsm_arr, max_valid_height=max_valid_height)
+1223 |                 return cls(chm, dsm_tf, dsm_crs, "dsm_morphology", min_valid_height, max_valid_height)
+1224 | 
+1225 |         log.debug("未提供任何高程或点云数据，跳过树高融合反演")
+1226 |         return None
+1227 | 
+1228 |     def sample_tree_height(
+1229 |         self,
+1230 |         box_geo: Tuple[float, float, float, float],
+1231 |     ) -> Optional[HeightMetrics]:
+1232 |         """根据地理空间矩形包围盒 (minx, miny, maxx, maxy) 在 CHM 中反演树高指标."""
+1233 |         minx, miny, maxx, maxy = box_geo
+1234 | 
+1235 |         # 将地理四至坐标转换为 CHM 栅格的行列号
+1236 |         try:
+1237 |             r0, c0 = rowcol(self.transform, minx, maxy)
+1238 |             r1, c1 = rowcol(self.transform, maxx, miny)
+1239 |         except Exception:
+1240 |             return None
+1241 | 
+1242 |         row_min, row_max = max(0, min(r0, r1)), min(self.chm_arr.shape[0], max(r0, r1) + 1)
+1243 |         col_min, col_max = max(0, min(c0, c1)), min(self.chm_arr.shape[1], max(c0, c1) + 1)
+1244 | 
+1245 |         if row_min >= row_max or col_min >= col_max:
+1246 |             return None
+1247 | 
+1248 |         patch = self.chm_arr[row_min:row_max, col_min:col_max]
+1249 |         # 提取有效高度像元 (大于最小滤波门限)
+1250 |         valid_vals = patch[patch >= self.min_valid_height]
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 26 页 / 共 60 页 */
+/* ========================================================================= */
+1251 | 
+1252 |         if len(valid_vals) == 0:
+1253 |             return HeightMetrics(
+1254 |                 h_max=0.0,
+1255 |                 h_mean=0.0,
+1256 |                 h_std=0.0,
+1257 |                 source=self.source_name,
+1258 |                 raw_max=0.0,
+1259 |                 pixel_count=patch.size,
+1260 |             )
+1261 | 
+1262 |         raw_max = float(np.max(valid_vals))
+1263 |         # 95 分位代表株高 (能消除由于鸟类或细枝噪点引起的异常最高点)
+1264 |         h_p95 = float(np.percentile(valid_vals, 95))
+1265 |         h_mean = float(np.mean(valid_vals))
+1266 |         h_std = float(np.std(valid_vals))
+1267 | 
+1268 |         return HeightMetrics(
+1269 |             h_max=round(h_p95, 3),
+1270 |             h_mean=round(h_mean, 3),
+1271 |             h_std=round(h_std, 3),
+1272 |             source=self.source_name,
+1273 |             raw_max=round(raw_max, 3),
+1274 |             pixel_count=len(valid_vals),
+1275 |         )
+1276 | 
+1277 |     def annotate_observations(
+1278 |         self,
+1279 |         observations: List[TreeObservation],
+1280 |         dom_transform: rasterio.Affine,
+1281 |     ) -> List[TreeObservation]:
+1282 |         """批量对单木观测实体进行树高属性挂载与林龄分级."""
+1283 |         annotated_count = 0
+1284 |         for obs in observations:
+1285 |             xmin, ymin, xmax, ymax = obs.box_px
+1286 |             # 将像素坐标换算为地理坐标
+1287 |             geo_x0, geo_y0 = xy(dom_transform, ymin, xmin)
+1288 |             geo_x1, geo_y1 = xy(dom_transform, ymax, xmax)
+1289 |             box_geo = (min(geo_x0, geo_x1), min(geo_y0, geo_y1), max(geo_x0, geo_x1), max(geo_y0, geo_y1))
+1290 | 
+1291 |             metrics = self.sample_tree_height(box_geo)
+1292 |             if metrics:
+1293 |                 obs.height_metrics = metrics
+1294 |                 # 业务分级：营造林生长阶段判定
+1295 |                 h = metrics.h_max
+1296 |                 if h < 1.0:
+1297 |                     stage = "幼龄林/幼苗期 (<1.0m)"
+1298 |                 elif h < 2.5:
+1299 |                     stage = "中幼林期 (1.0~2.5m)"
+1300 |                 else:
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 27 页 / 共 60 页 */
+/* ========================================================================= */
+1301 |                     stage = "近熟林/成熟林 (>2.5m)"
+1302 |                 obs.properties["height_m"] = metrics.h_max
+1303 |                 obs.properties["growth_stage"] = stage
+1304 |                 obs.properties["height_source"] = metrics.source
+1305 |                 annotated_count += 1
+1306 | 
+1307 |         log.info("营造林株高反演完毕: 成功挂载树高属性植株数={}/{}", annotated_count, len(observations))
+1308 |         return observations
+1309 | """激光雷达点云 (LiDAR LAS/LAZ) 归一化与 CHM 栅格化算子.
+1310 | 
+1311 | 支持三维点云地面滤波分类、局部反距离加权插值与高精度像元网格化.
+1312 | """
+1313 | from __future__ import annotations
+1314 | 
+1315 | import math
+1316 | from pathlib import Path
+1317 | from typing import Optional, Tuple
+1318 | import numpy as np
+1319 | import rasterio
+1320 | from rasterio.transform import from_origin
+1321 | from scipy.spatial import cKDTree
+1322 | 
+1323 | from ..log import get_logger
+1324 | 
+1325 | log = get_logger("las_ops")
+1326 | 
+1327 | def rasterize_las_to_chm(
+1328 |     las_path: str | Path,
+1329 |     grid_size: float = 0.05,
+1330 |     max_valid_height: float = 15.0,
+1331 | ) -> Tuple[np.ndarray, rasterio.Affine, int]:
+1332 |     """读取 LAS/LAZ 点云，高度归一化并格网化，生成高精度 CHM 阵列与地理变换.
+1333 | 
+1334 |     Args:
+1335 |         las_path: 点云文件路径 (.las / .laz)
+1336 |         grid_size: 格网化物理边长分辨率 (米，默认 0.05m = 5cm)
+1337 |         max_valid_height: 物理高度截断阈值 (米)
+1338 | 
+1339 |     Returns:
+1340 |         Tuple[np.ndarray, rasterio.Affine, int]: (CHM 矩阵, 仿射变换, EPSG 投影代号)
+1341 |     """
+1342 |     try:
+1343 |         import laspy
+1344 |     except ImportError as e:
+1345 |         log.error("缺少点云解析库 laspy，请安装: pip install 'laspy[lazrs]'")
+1346 |         raise e
+1347 | 
+1348 |     las_file = Path(las_path)
+1349 |     if not las_file.exists():
+1350 |         raise FileNotFoundError(f"找不到点云文件: {las_path}")
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 28 页 / 共 60 页 */
+/* ========================================================================= */
+1351 | 
+1352 |     log.info("开始解析激光点云: '{}' (目标栅格像元={:.3f}m)...", las_file.name, grid_size)
+1353 |     with laspy.open(str(las_file)) as fh:
+1354 |         las = fh.read()
+1355 | 
+1356 |     x = np.asarray(las.x, dtype="float64")
+1357 |     y = np.asarray(las.y, dtype="float64")
+1358 |     z = np.asarray(las.z, dtype="float32")
+1359 | 
+1360 |     # 提取点云分类 (ASPRS 标准: 2=Ground 地面点)
+1361 |     try:
+1362 |         classification = np.asarray(las.classification, dtype="uint8")
+1363 |     except Exception:
+1364 |         classification = np.ones(len(z), dtype="uint8")
+1365 | 
+1366 |     ground_mask = (classification == 2)
+1367 |     n_ground = int(np.sum(ground_mask))
+1368 |     n_total = len(z)
+1369 | 
+1370 |     # 若预设地面点缺失，则采用粗网格 (5m) 局部最小值拟合虚拟地面
+1371 |     if n_ground < n_total * 0.05 or n_ground < 50:
+1372 |         log.warning("未检测到有效地面分类点，启动粗网格(5m)形态学地面拟合算法...")
+1373 |         coarse_sz = 5.0
+1374 |         x_min, x_max = float(np.min(x)), float(np.max(x))
+1375 |         y_min, y_max = float(np.min(y)), float(np.max(y))
+1376 |         c_cols = max(1, int(np.ceil((x_max - x_min) / coarse_sz)))
+1377 |         c_rows = max(1, int(np.ceil((y_max - y_min) / coarse_sz)))
+1378 | 
+1379 |         c_col_idx = np.clip(((x - x_min) / coarse_sz).astype(np.int32), 0, c_cols - 1)
+1380 |         c_row_idx = np.clip(((y_max - y) / coarse_sz).astype(np.int32), 0, c_rows - 1)
+1381 |         c_flat = c_row_idx * c_cols + c_col_idx
+1382 | 
+1383 |         min_z_grid = np.full(c_rows * c_cols, np.inf, dtype=np.float32)
+1384 |         np.minimum.at(min_z_grid, c_flat, z)
+1385 | 
+1386 |         valid_idx = np.where(min_z_grid != np.inf)[0]
+1387 |         v_rows = valid_idx // c_cols
+1388 |         v_cols = valid_idx % c_cols
+1389 | 
+1390 |         v_x = x_min + (v_cols + 0.5) * coarse_sz
+1391 |         v_y = y_max - (v_rows + 0.5) * coarse_sz
+1392 |         ground_coords = np.column_stack((v_x, v_y))
+1393 |         ground_z = min_z_grid[valid_idx]
+1394 |     else:
+1395 |         ground_coords = np.column_stack((x[ground_mask], y[ground_mask]))
+1396 |         ground_z = z[ground_mask]
+1397 | 
+1398 |     # 构建 KD-Tree 插值基底 DEM
+1399 |     tree = cKDTree(ground_coords)
+1400 |     k_neighbors = min(4, len(ground_z))
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 29 页 / 共 60 页 */
+/* ========================================================================= */
+1401 |     dists, indices = tree.query(np.column_stack((x, y)), k=k_neighbors)
+1402 | 
+1403 |     if k_neighbors == 1 or dists.ndim == 1:
+1404 |         z_base = ground_z[indices]
+1405 |     else:
+1406 |         weights = 1.0 / np.maximum(dists, 1e-5)
+1407 |         w_sum = np.sum(weights, axis=1, keepdims=True)
+1408 |         z_base = np.sum(ground_z[indices] * (weights / w_sum), axis=1)
+1409 | 
+1410 |     # 归一化冠层高度 (Height Above Ground)
+1411 |     h_rel = np.maximum(0.0, z - z_base)
+1412 |     h_rel = np.minimum(h_rel, max_valid_height)
+1413 | 
+1414 |     # 解析坐标系
+1415 |     epsg = 4326
+1416 |     try:
+1417 |         crs_obj = las.header.parse_crs()
+1418 |         if crs_obj and crs_obj.to_epsg():
+1419 |             epsg = int(crs_obj.to_epsg())
+1420 |     except Exception:
+1421 |         pass
+1422 | 
+1423 |     x_min, x_max = float(np.min(x)), float(np.max(x))
+1424 |     y_min, y_max = float(np.min(y)), float(np.max(y))
+1425 | 
+1426 |     # 投影坐标 vs 经纬度米制转换
+1427 |     if epsg == 4326:
+1428 |         center_lat = (y_min + y_max) / 2.0
+1429 |         m_per_deg_lat = 111320.0
+1430 |         m_per_deg_lon = m_per_deg_lat * math.cos(math.radians(center_lat))
+1431 |         step_x = grid_size / m_per_deg_lon
+1432 |         step_y = grid_size / m_per_deg_lat
+1433 |     else:
+1434 |         step_x = grid_size
+1435 |         step_y = grid_size
+1436 | 
+1437 |     n_cols = max(1, int(np.ceil((x_max - x_min) / step_x)))
+1438 |     n_rows = max(1, int(np.ceil((y_max - y_min) / step_y)))
+1439 | 
+1440 |     col_idx = ((x - x_min) / step_x).astype(np.int32)
+1441 |     row_idx = ((y_max - y) / step_y).astype(np.int32)
+1442 | 
+1443 |     valid_mask = (col_idx >= 0) & (col_idx < n_cols) & (row_idx >= 0) & (row_idx < n_rows)
+1444 |     col_idx = col_idx[valid_mask]
+1445 |     row_idx = row_idx[valid_mask]
+1446 |     h_valid = h_rel[valid_mask]
+1447 | 
+1448 |     # 点云格网最大值合成 CHM
+1449 |     flat_idx = row_idx * n_cols + col_idx
+1450 |     chm_flat = np.zeros(n_rows * n_cols, dtype=np.float32)
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 30 页 / 共 60 页 */
+/* ========================================================================= */
+1451 |     np.maximum.at(chm_flat, flat_idx, h_valid)
+1452 |     chm = chm_flat.reshape((n_rows, n_cols))
+1453 | 
+1454 |     transform = from_origin(x_min, y_max, step_x, step_y)
+1455 |     log.info("点云 CHM 栅格化完成: 尺寸=({}x{}) 像元={:.3f}m 点总数={}", n_cols, n_rows, grid_size, n_total)
+1456 |     return chm, transform, epsg
+1457 | """互花米草大尺度连片斑块分割引擎 (SpartinaSegmenter).
+1458 | 
+1459 | 面向沿海潮间带草甸连片蔓延特性，基于小样本微调 YOLO-Seg 深度学习模型，
+1460 | 实现大尺度切片流式前向、全局二值掩膜拼合、形态学连通域重构与 GIS 面状矢量化导出.
+1461 | 在未提供模型权重时支持优雅降级为 EXG 植被指数启发式基线.
+1462 | """
+1463 | from __future__ import annotations
+1464 | 
+1465 | import math
+1466 | from pathlib import Path
+1467 | from typing import List, Optional, Tuple
+1468 | import cv2
+1469 | import numpy as np
+1470 | import rasterio
+1471 | from rasterio.features import shapes
+1472 | from rasterio.windows import Window
+1473 | from scipy.ndimage import binary_closing
+1474 | from shapely.geometry import shape, Polygon, MultiPolygon
+1475 | from shapely.validation import make_valid
+1476 | 
+1477 | from ..contracts import InvasionPatch
+1478 | from ..export.gis import export_invasion_patches
+1479 | from ..log import get_logger
+1480 | from ..utils.geo_calc import calculate_polygon_metrics
+1481 | from ..utils.raster_io import read_raster_metadata, compute_exg_index
+1482 | 
+1483 | log = get_logger("spartina_seg")
+1484 | 
+1485 | class SpartinaSegmenter:
+1486 |     """互花米草连片斑块分割与面积量化器."""
+1487 | 
+1488 |     def __init__(
+1489 |         self,
+1490 |         weights_path: Optional[str | Path] = None,
+1491 |         tile_size: int = 2048,
+1492 |         overlap_rate: float = 0.15,
+1493 |         min_patch_area_m2: float = 10.0,
+1494 |         conf_threshold: float = 0.25,
+1495 |         device: Optional[str] = None,
+1496 |         enable_morphology: bool = True,
+1497 |     ):
+1498 |         """初始化互花米草分割引擎.
+1499 | 
+1500 |         Args:
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 31 页 / 共 60 页 */
+/* ========================================================================= */
+1501 |             weights_path: YOLO-Seg 权重文件路径 (.pt)
+1502 |             tile_size: 大图切片推理尺寸 (默认 2048)
+1503 |             overlap_rate: 切片滑动窗口重叠率 (0.0 ~ 0.5)
+1504 |             min_patch_area_m2: 最小有效斑块面积过滤阈值 (平方米)
+1505 |             conf_threshold: 深度学习置信度门限
+1506 |             device: 运算设备 ('cuda', 'cpu' 或 None 自动探测)
+1507 |             enable_morphology: 是否启用形态学闭运算优化草甸孔洞
+1508 |         """
+1509 |         self.weights_path = Path(weights_path) if weights_path else None
+1510 |         self.tile_size = int(tile_size)
+1511 |         self.overlap_rate = float(overlap_rate)
+1512 |         self.min_patch_area_m2 = float(min_patch_area_m2)
+1513 |         self.conf_threshold = float(conf_threshold)
+1514 |         self.device = device
+1515 |         self.enable_morphology = enable_morphology
+1516 |         self._model = None
+1517 | 
+1518 |         if self.weights_path and self.weights_path.exists():
+1519 |             log.info("加载 YOLO-Seg 深度学习分割模型: '{}'", self.weights_path)
+1520 |             try:
+1521 |                 from ultralytics import YOLO
+1522 |                 self._model = YOLO(str(self.weights_path))
+1523 |                 log.info("YOLO-Seg 模型加载成功，模型类别: {}", getattr(self._model, "names", {}))
+1524 |             except Exception as e:
+1525 |                 log.warning("YOLO 模型加载异常: {}，将降级为光谱指数(EXG)启发式引擎", e)
+1526 |                 self._model = None
+1527 |         else:
+1528 |             log.info("未提供有效模型权重，系统采用可见光光谱指数(EXG)启发式分割引擎作为基线")
+1529 | 
+1530 |     def _generate_windows(self, width: int, height: int) -> List[Tuple[int, int, int, int]]:
+1531 |         """生成大尺度滑动切片窗口列表 [xmin, ymin, xmax, ymax]."""
+1532 |         # 若影像小于等于切片尺寸，直接单片处理
+1533 |         if width <= int(self.tile_size * 1.2) and height <= int(self.tile_size * 1.2):
+1534 |             return [(0, 0, width, height)]
+1535 | 
+1536 |         stride = max(1, int(self.tile_size * (1.0 - self.overlap_rate)))
+1537 |         windows = []
+1538 | 
+1539 |         y = 0
+1540 |         while y < height:
+1541 |             h_len = min(self.tile_size, height - y)
+1542 |             x = 0
+1543 |             while x < width:
+1544 |                 w_len = min(self.tile_size, width - x)
+1545 |                 windows.append((x, y, x + w_len, y + h_len))
+1546 |                 if x + w_len >= width:
+1547 |                     break
+1548 |                 x += stride
+1549 |             if y + h_len >= height:
+1550 |                 break
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 32 页 / 共 60 页 */
+/* ========================================================================= */
+1551 |             y += stride
+1552 | 
+1553 |         return windows
+1554 | 
+1555 |     def _segment_tile_yolo(self, tile_bgr: np.ndarray) -> np.ndarray:
+1556 |         """对单个切片执行 YOLO-Seg 推理并返回二值掩膜 (H, W)."""
+1557 |         th, tw = tile_bgr.shape[:2]
+1558 |         if th <= 0 or tw <= 0:
+1559 |             return np.zeros((th, tw), dtype=np.uint8)
+1560 | 
+1561 |         # 快速植被信号探测 (如果全图几乎全黑或纯水无绿色，快速跳过节省计算)
+1562 |         b = tile_bgr[:, :, 0].astype(np.float32)
+1563 |         g = tile_bgr[:, :, 1].astype(np.float32)
+1564 |         r = tile_bgr[:, :, 2].astype(np.float32)
+1565 |         if np.max(g) < 20 and np.max(r) < 20:
+1566 |             return np.zeros((th, tw), dtype=np.uint8)
+1567 | 
+1568 |         results = self._model.predict(
+1569 |             source=tile_bgr,
+1570 |             conf=self.conf_threshold,
+1571 |             imgsz=min(self.tile_size, max(th, tw)),
+1572 |             device=self.device,
+1573 |             verbose=False,
+1574 |         )
+1575 | 
+1576 |         if not results or results[0].masks is None or len(results[0].masks) == 0:
+1577 |             return np.zeros((th, tw), dtype=np.uint8)
+1578 | 
+1579 |         res = results[0]
+1580 |         # 聚合该切片内所有检测到的互花米草实例掩膜
+1581 |         masks_tensor = res.masks.data  # shape: (N, mask_h, mask_w)
+1582 |         combined_mask_t = (masks_tensor > 0.5).any(dim=0).cpu().numpy().astype(np.uint8)
+1583 | 
+1584 |         # 若输出掩膜尺寸与切片不一致，进行双线性/最近邻重采样对齐
+1585 |         mh, mw = combined_mask_t.shape
+1586 |         if (mh, mw) != (th, tw):
+1587 |             combined_mask = cv2.resize(combined_mask_t, (tw, th), interpolation=cv2.INTER_NEAREST)
+1588 |         else:
+1589 |             combined_mask = combined_mask_t
+1590 | 
+1591 |         return combined_mask
+1592 | 
+1593 |     def _segment_tile_exg(self, tile_rgb: np.ndarray) -> np.ndarray:
+1594 |         """基于可见光 EXG 超绿指数与自适应动态阈值的切片分割基线."""
+1595 |         exg = compute_exg_index(tile_rgb)
+1596 |         mean_v = float(np.mean(exg))
+1597 |         std_v = float(np.std(exg))
+1598 |         thresh = mean_v + 0.85 * std_v
+1599 |         return (exg > thresh).astype(np.uint8)
+1600 | 
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 33 页 / 共 60 页 */
+/* ========================================================================= */
+1601 |     def segment_image(
+1602 |         self,
+1603 |         image_path: str | Path,
+1604 |         output_dir: str | Path,
+1605 |         export_format: str = "shp",
+1606 |     ) -> List[InvasionPatch]:
+1607 |         """对无人机正射遥感影像执行大尺度互花米草斑块解译与空间矢量导出.
+1608 | 
+1609 |         Args:
+1610 |             image_path: 正射影像文件路径 (.tif)
+1611 |             output_dir: 结果矢量导出目标目录
+1612 |             export_format: 导出格式 ('shp' 或 'geojson')
+1613 | 
+1614 |         Returns:
+1615 |             List[InvasionPatch]: 解译出的互花米草斑块领域契约对象列表
+1616 |         """
+1617 |         img_p = Path(image_path)
+1618 |         out_d = Path(output_dir)
+1619 |         out_d.mkdir(parents=True, exist_ok=True)
+1620 | 
+1621 |         meta = read_raster_metadata(img_p)
+1622 |         log.info(
+1623 |             "开始互花米草遥感斑块解译: 输入='{}' 尺寸={}x{} GSD={:.3f}m 覆盖面积={:.2f}hm² 最小斑块门限={:.1f}m²",
+1624 |             img_p.name, meta.width, meta.height, meta.gsd_x_m, meta.coverage_area_hm2, self.min_patch_area_m2
+1625 |         )
+1626 | 
+1627 |         windows = self._generate_windows(meta.width, meta.height)
+1628 |         log.info("大尺度切片规划完成: 总切片数={} (tile_size={}, overlap={:.1%})",
+1629 |                  len(windows), self.tile_size, self.overlap_rate)
+1630 | 
+1631 |         # 全局二值累加掩膜 (uint8, 0 或 1)
+1632 |         global_mask = np.zeros((meta.height, meta.width), dtype=np.uint8)
+1633 | 
+1634 |         with rasterio.open(img_p) as src:
+1635 |             for idx, (x1, y1, x2, y2) in enumerate(windows, 1):
+1636 |                 w_w = x2 - x1
+1637 |                 w_h = y2 - y1
+1638 |                 win = Window(x1, y1, w_w, w_h)
+1639 | 
+1640 |                 # 读取 RGB 3波段数据
+1641 |                 bands_count = min(3, src.count)
+1642 |                 tile_raw = src.read(list(range(1, bands_count + 1)), window=win)
+1643 | 
+1644 |                 if bands_count < 3:
+1645 |                     # 单波段或双波段灰度补充
+1646 |                     tile_rgb = np.repeat(tile_raw[:1], 3, axis=0)
+1647 |                 else:
+1648 |                     tile_rgb = tile_raw[:3]
+1649 | 
+1650 |                 # 转换为 (H, W, C) uint8
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 34 页 / 共 60 页 */
+/* ========================================================================= */
+1651 |                 tile_h_w_c = np.transpose(tile_rgb, (1, 2, 0))
+1652 |                 if tile_h_w_c.dtype != np.uint8:
+1653 |                     # 归一化为 uint8
+1654 |                     max_val = np.max(tile_h_w_c)
+1655 |                     if max_val > 0:
+1656 |                         tile_h_w_c = np.clip(tile_h_w_c / max_val * 255.0, 0, 255).astype(np.uint8)
+1657 |                     else:
+1658 |                         tile_h_w_c = tile_h_w_c.astype(np.uint8)
+1659 | 
+1660 |                 # 推理二值掩膜
+1661 |                 if self._model is not None:
+1662 |                     # YOLO-Seg (输入 BGR)
+1663 |                     tile_bgr = cv2.cvtColor(tile_h_w_c, cv2.COLOR_RGB2BGR)
+1664 |                     tile_mask = self._segment_tile_yolo(tile_bgr)
+1665 |                 else:
+1666 |                     # EXG 启发式基线
+1667 |                     tile_mask = self._segment_tile_exg(tile_h_w_c)
+1668 | 
+1669 |                 # 将局部切片掩膜按位或合入全局全景二值图
+1670 |                 global_mask[y1:y2, x1:x2] |= tile_mask
+1671 | 
+1672 |         # 形态学闭运算填补草甸内部微小空洞，使斑块边界更平滑自然
+1673 |         if self.enable_morphology and np.any(global_mask):
+1674 |             struct = np.ones((5, 5), dtype=bool)
+1675 |             global_mask = binary_closing(global_mask.astype(bool), structure=struct).astype(np.uint8)
+1676 | 
+1677 |         # 基于仿射矩阵进行地理空间多边形矢量化
+1678 |         patch_records: List[InvasionPatch] = []
+1679 |         mask_shapes = shapes(global_mask, mask=(global_mask == 1), transform=meta.transform)
+1680 | 
+1681 |         patch_idx = 1
+1682 |         for geom_dict, val in mask_shapes:
+1683 |             if val != 1:
+1684 |                 continue
+1685 | 
+1686 |             raw_poly = shape(geom_dict)
+1687 |             if not raw_poly.is_valid:
+1688 |                 raw_poly = make_valid(raw_poly)
+1689 | 
+1690 |             # 计算多边形精确物理指标
+1691 |             area_m2, perimeter_m, shape_idx = calculate_polygon_metrics(raw_poly, meta.crs)
+1692 | 
+1693 |             # 过滤小于设定阈值的离散微小噪点斑块
+1694 |             if area_m2 < self.min_patch_area_m2:
+1695 |                 continue
+1696 | 
+1697 |             area_hm2 = area_m2 / 10000.0
+1698 |             confidence = 0.92 if self._model is not None else 0.80
+1699 | 
+1700 |             patch_records.append(
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 35 页 / 共 60 页 */
+/* ========================================================================= */
+1701 |                 InvasionPatch(
+1702 |                     patch_id=f"SP_{patch_idx:04d}",
+1703 |                     species="互花米草 (Spartina alterniflora)",
+1704 |                     confidence=confidence,
+1705 |                     area_m2=round(area_m2, 2),
+1706 |                     area_hm2=round(area_hm2, 4),
+1707 |                     perimeter_m=round(perimeter_m, 2),
+1708 |                     polygon_geo=raw_poly,
+1709 |                     properties={
+1710 |                         "shape_index": round(shape_idx, 3),
+1711 |                         "model_engine": "YOLO-Seg" if self._model is not None else "EXG-Baseline",
+1712 |                     },
+1713 |                 )
+1714 |             )
+1715 |             patch_idx += 1
+1716 | 
+1717 |         total_inv_area_hm2 = sum(p.area_hm2 for p in patch_records)
+1718 |         inv_ratio = (total_inv_area_hm2 / max(1e-5, meta.coverage_area_hm2)) * 100.0
+1719 | 
+1720 |         log.info(
+1721 |             "互花米草解译完成: 检出有效蔓延大斑块数={} 累计入侵面积={:.4f}hm² 样区受害率={:.2f}%",
+1722 |             len(patch_records), total_inv_area_hm2, inv_ratio
+1723 |         )
+1724 | 
+1725 |         # 导出 Shapefile / GeoJSON 矢量图层
+1726 |         crs_wkt = meta.crs.to_wkt() if meta.crs else None
+1727 |         target_vec = out_d / f"{img_p.stem}_spartina"
+1728 |         export_invasion_patches(patch_records, target_vec, crs_wkt=crs_wkt, export_format=export_format)
+1729 | 
+1730 |         return patch_records
+1731 | """GIS 成果导出算子 (Shapefile / GeoJSON / CSV).
+1732 | 
+1733 | 支持单木识别结果（含树种、坐标、冠幅、株高）与互花米草斑块图层导出.
+1734 | """
+1735 | from __future__ import annotations
+1736 | 
+1737 | from pathlib import Path
+1738 | from typing import List, Optional
+1739 | import geopandas as gpd
+1740 | import pandas as pd
+1741 | from shapely.geometry import Point, Polygon
+1742 | 
+1743 | from ..contracts import InvasionPatch, TreeObservation
+1744 | from ..log import get_logger
+1745 | 
+1746 | log = get_logger("gis_export")
+1747 | 
+1748 | def export_tree_observations(
+1749 |     observations: List[TreeObservation],
+1750 |     output_path: str | Path,
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 36 页 / 共 60 页 */
+/* ========================================================================= */
+1751 |     crs_wkt: Optional[str] = None,
+1752 |     export_format: str = "shp",
+1753 | ) -> Path:
+1754 |     """将单木观测成果导出为指定格式的 GIS 矢量或属性表."""
+1755 |     out_file = Path(output_path)
+1756 |     out_file.parent.mkdir(parents=True, exist_ok=True)
+1757 | 
+1758 |     records = []
+1759 |     geometries = []
+1760 | 
+1761 |     for obs in observations:
+1762 |         props = {
+1763 |             "tree_id": obs.tree_id,
+1764 |             "species": obs.class_name,
+1765 |             "confidence": round(obs.confidence, 3),
+1766 |             "crown_w_m": round(obs.crown_width_m, 2) if obs.crown_width_m else None,
+1767 |             "crown_h_m": round(obs.crown_height_m, 2) if obs.crown_height_m else None,
+1768 |             "crown_area": round(obs.crown_area_m2, 2) if obs.crown_area_m2 else None,
+1769 |             "height_m": obs.properties.get("height_m"),
+1770 |             "growth_stg": obs.properties.get("growth_stage", "未评定"),
+1771 |             "h_source": obs.properties.get("height_source", "none"),
+1772 |         }
+1773 |         records.append(props)
+1774 | 
+1775 |         # 优先使用树冠多边形，否则使用中心点 Point
+1776 |         if obs.crown_geom_geo is not None:
+1777 |             geometries.append(obs.crown_geom_geo)
+1778 |         elif obs.center_geo is not None:
+1779 |             geometries.append(Point(obs.center_geo[0], obs.center_geo[1]))
+1780 |         else:
+1781 |             geometries.append(None)
+1782 | 
+1783 |     fmt = export_format.lower().strip()
+1784 |     if fmt == "csv":
+1785 |         df = pd.DataFrame(records)
+1786 |         target = out_file.with_suffix(".csv")
+1787 |         df.to_csv(target, index=False, encoding="utf_8_sig")
+1788 |         log.info("单木属性表导出成功: '{}' ({} 条记录)", target, len(df))
+1789 |         return target
+1790 | 
+1791 |     # GeoDataFrame 导出
+1792 |     gdf = gpd.GeoDataFrame(records, geometry=geometries, crs=crs_wkt or "EPSG:4326")
+1793 | 
+1794 |     if fmt in ("shp", "shapefile"):
+1795 |         target = out_file.with_suffix(".shp")
+1796 |         gdf.to_file(target, driver="ESRI Shapefile", encoding="utf-8")
+1797 |     elif fmt in ("geojson", "json"):
+1798 |         target = out_file.with_suffix(".geojson")
+1799 |         gdf.to_file(target, driver="GeoJSON", encoding="utf-8")
+1800 |     else:
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 37 页 / 共 60 页 */
+/* ========================================================================= */
+1801 |         target = out_file.with_suffix(".shp")
+1802 |         gdf.to_file(target, driver="ESRI Shapefile", encoding="utf-8")
+1803 | 
+1804 |     log.info("单木空间矢量图层导出成功: '{}' ({} 株)", target, len(gdf))
+1805 |     return target
+1806 | 
+1807 | def export_invasion_patches(
+1808 |     patches: List[InvasionPatch],
+1809 |     output_path: str | Path,
+1810 |     crs_wkt: Optional[str] = None,
+1811 |     export_format: str = "shp",
+1812 | ) -> Path:
+1813 |     """将互花米草等外来入侵种连片面状多边形导出为 GIS 矢量图层."""
+1814 |     out_file = Path(output_path)
+1815 |     out_file.parent.mkdir(parents=True, exist_ok=True)
+1816 | 
+1817 |     records = []
+1818 |     geometries = []
+1819 | 
+1820 |     for p in patches:
+1821 |         records.append({
+1822 |             "patch_id": p.patch_id,
+1823 |             "species": p.species,
+1824 |             "confidence": round(p.confidence, 3),
+1825 |             "area_m2": round(p.area_m2, 2),
+1826 |             "area_hm2": round(p.area_hm2, 4),
+1827 |             "perim_m": round(p.perimeter_m, 2),
+1828 |         })
+1829 |         geometries.append(p.polygon_geo)
+1830 | 
+1831 |     gdf = gpd.GeoDataFrame(records, geometry=geometries, crs=crs_wkt or "EPSG:4326")
+1832 | 
+1833 |     fmt = export_format.lower().strip()
+1834 |     if fmt in ("geojson", "json"):
+1835 |         target = out_file.with_suffix(".geojson")
+1836 |         gdf.to_file(target, driver="GeoJSON", encoding="utf-8")
+1837 |     else:
+1838 |         target = out_file.with_suffix(".shp")
+1839 |         gdf.to_file(target, driver="ESRI Shapefile", encoding="utf-8")
+1840 | 
+1841 |     log.info("入侵种连片斑块矢量导出成功: '{}' ({} 个斑块)", target, len(gdf))
+1842 |     return target
+1843 | """生态监测报告渲染引擎 (report.renderer).
+1844 | 
+1845 | 生成符合行业标准与合同考核规范的 Markdown / HTML 综合生态解译报告，
+1846 | 整合红树林单木生长结构、株高分级、互花米草入侵危害评估与地理空间图层索引.
+1847 | """
+1848 | from __future__ import annotations
+1849 | 
+1850 | import datetime
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 38 页 / 共 60 页 */
+/* ========================================================================= */
+1851 | from pathlib import Path
+1852 | from typing import List, Optional
+1853 | from ..contracts import RunSummary
+1854 | 
+1855 | class EcologicalReportRenderer:
+1856 |     """综合生态实践与批处理数据报告渲染器."""
+1857 | 
+1858 |     @staticmethod
+1859 |     def render_markdown_report(
+1860 |         summaries: List[RunSummary],
+1861 |         report_file: str | Path,
+1862 |         total_elapsed_seconds: float,
+1863 |         title: str = "红树林营造林生长监测与入侵物种识别实践应用报告",
+1864 |     ) -> Path:
+1865 |         """编制并输出详实的综合实践应用与验收报告."""
+1866 |         out_path = Path(report_file)
+1867 |         out_path.parent.mkdir(parents=True, exist_ok=True)
+1868 |         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+1869 | 
+1870 |         total_area_hm2 = sum((s.coverage_area_hm2 or 0.0) for s in summaries)
+1871 |         total_trees = sum(s.tree_count for s in summaries)
+1872 |         total_invasion_patches = sum(s.invasion_patch_count for s in summaries)
+1873 |         total_invasion_area_hm2 = sum(s.invasion_total_area_hm2 for s in summaries)
+1874 | 
+1875 |         # 履约达标判定 (考核指标 >= 500 公顷)
+1876 |         target_500_met = total_area_hm2 >= 500.0
+1877 |         status_tag = (
+1878 |             "✅ **已圆满达成合同考核指标 (>= 500 公顷实践应用)**"
+1879 |             if target_500_met
+1880 |             else f"ℹ️ 当前批次面积为 {total_area_hm2:.2f} hm² (待后续批次累计履约)"
+1881 |         )
+1882 | 
+1883 |         # 生态健康度等级评估
+1884 |         if total_area_hm2 > 0:
+1885 |             overall_invasion_pct = (total_invasion_area_hm2 / total_area_hm2) * 100.0
+1886 |         else:
+1887 |             overall_invasion_pct = 0.0
+1888 | 
+1889 |         if overall_invasion_pct == 0.0:
+1890 |             eco_status = "🟢 优秀 (无入侵风险，营造林生长健康)"
+1891 |         elif overall_invasion_pct < 2.0:
+1892 |             eco_status = "🟡 良好 (存在零星入侵萌芽，建议定期复查)"
+1893 |         elif overall_invasion_pct < 10.0:
+1894 |             eco_status = "🟠 中度警戒 (入侵种呈小范围斑块扩散，需机械或人工刈割)"
+1895 |         else:
+1896 |             eco_status = "🔴 重度告警 (互花米草大规模连片侵占，严重威胁红树幼林生境，需专项治理)"
+1897 | 
+1898 |         # 分景明细表
+1899 |         table_rows = []
+1900 |         for s in summaries:
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 39 页 / 共 60 页 */
+/* ========================================================================= */
+1901 |             area_str = f"{s.coverage_area_hm2:.2f}" if s.coverage_area_hm2 else "-"
+1902 |             density_str = f"{s.tree_density_per_hm2:.1f}" if s.tree_density_per_hm2 else "-"
+1903 |             h_mean = s.tree_height_summary.get("mean_m")
+1904 |             h_str = f"{h_mean:.2f}" if h_mean is not None else "-"
+1905 |             inv_patches = s.invasion_patch_count
+1906 |             inv_area = f"{s.invasion_total_area_hm2:.3f}" if s.invasion_total_area_hm2 > 0 else "0.000"
+1907 |             inv_pct = f"{s.invasion_ratio_percent:.2f}%" if s.invasion_ratio_percent > 0 else "0.00%"
+1908 | 
+1909 |             table_rows.append(
+1910 |                 f"| {s.image_name} | {area_str} | {s.tree_count:,} | {density_str} | {h_str} | {inv_patches} | {inv_area} | {inv_pct} | {s.elapsed_seconds:.1f}s |"
+1911 |             )
+1912 |         table_content = "\n".join(table_rows)
+1913 | 
+1914 |         report_md = f"""# {title}
+1915 | 
+1916 | **系统全称**：基于无人机遥感的红树营造林生长监测与入侵物种识别系统 (mds-HI)
+1917 | **生成时间**：{now_str}
+1918 | **合同履约状态**：{status_tag}
+1919 | **生态安全评级**：{eco_status}
+1920 | 
+1921 | ---
+1922 | 
+1923 | ## 一、 实践应用总体概况
+1924 | 
+1925 | 本项目依托无人机超高分辨率正射遥感影像 (DOM)，深度融合高精度卷积检测架构、大尺度斑块语义分割引擎与多源高程空间差分反演算法，面向沿海红树营造林典型样区开展了规模化、全自动实践应用解译与生长态势监测。
+1926 | 
+1927 | * **实践处理影像总数**：`{len(summaries)}` 景
+1928 | * **累计实践验证总面积**：`{total_area_hm2:.3f}` 公顷 ($\text{{hm}}^2$)
+1929 | * **累计解译红树单木总数**：`{total_trees:,}` 株
+1930 | * **解译互花米草入侵斑块数**：`{total_invasion_patches}` 个
+1931 | * **互花米草累计入侵面积**：`{total_invasion_area_hm2:.3f}` 公顷 ($\text{{hm}}^2$)
+1932 | * **样区平均入侵受害率**：`{overall_invasion_pct:.2f}%`
+1933 | * **流水线批处理总耗时**：`{total_elapsed_seconds:.2f}` 秒 (平均单景耗时 `{round(total_elapsed_seconds / max(1, len(summaries)), 2)}` 秒)
+1934 | 
+1935 | ---
+1936 | 
+1937 | ## 二、 样区分景解译与生长监测明细表
+1938 | 
+1939 | | 影像名称 | 覆盖面积 (hm²) | 红树株数 (株) | 种植密度 (株/hm²) | 平均株高 (m) | 米草斑块 (个) | 米草面积 (hm²) | 入侵比例 | 处理耗时 |
+1940 | | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+1941 | {table_content}
+1942 | 
+1943 | ---
+1944 | 
+1945 | ## 三、 核心技术方法与数据处理链路
+1946 | 
+1947 | 1. **红树林单木微小目标高精度感知**：
+1948 |    - 针对超大尺度正射影像，采用无缝滑动切片流式前向机制；
+1949 |    - 融合跨边界自适应软非极大值抑制 (Adaptive Boundary NMS)，有效杜绝切片接边处的单木漏检与重复重叠。
+1950 | 
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 40 页 / 共 60 页 */
+/* ========================================================================= */
+1951 | 2. **营造林生长发育与物理株高结构反演**：
+1952 |    - 支持高精度数字表面模型 (DSM)、机载激光雷达点云 (LiDAR) 与差分冠层高度模型 (CHM)；
+1953 |    - 对每株检出单木进行冠层三维高程局部统计采样，输出 95% 冠层分位高度 (H95 代表值) 与标准差；
+1954 |    - 自动映射营造林生长阶段：幼苗发育期 (<1.0m)、中幼林生长期 (1.0~2.5m)、近熟/成熟林群落 (>2.5m)。
+1955 | 
+1956 | 3. **外来物种互花米草连片斑块分割与面积量化**：
+1957 |    - 针对潮间带草甸连片蔓延但样本稀缺的特点，采用大尺度切片结合深度学习分割算法；
+1958 |    - 全局拼合二值掩膜并进行形态学拓扑修复，精准矢量化输出斑块边界多边形与景观形状指数；
+1959 |    - 准确量化入侵扩散面积与生态占用比例，为海洋与林业部门精准治理提供决策依据。
+1960 | 
+1961 | 4. **行业标准 GIS 成果交付交付体系**：
+1962 |    - 全链路自动输出标准 ESRI Shapefile 与 GeoJSON 矢量成果，属性字段完备，空间参考系规范，支持无缝嵌入 ArcMap、QGIS 及自然资源专网平台。
+1963 | """
+1964 |         with open(out_path, "w", encoding="utf-8") as f:
+1965 |             f.write(report_md)
+1966 | 
+1967 |         return out_path
+1968 | """单景影像单木识别与多源株高融合主流水线 (run_single_inference).
+1969 | 
+1970 | 支持独立正射影像、或联动 CHM/DSM/DEM/LAS 执行端到端一体化解译与矢量落盘.
+1971 | """
+1972 | from __future__ import annotations
+1973 | 
+1974 | import datetime
+1975 | import math
+1976 | import time
+1977 | from pathlib import Path
+1978 | from typing import Dict, List, Optional
+1979 | import numpy as np
+1980 | import rasterio
+1981 | from rasterio.transform import xy
+1982 | from shapely.geometry import box as shapely_box
+1983 | 
+1984 | from ..config import MhiAppConfig
+1985 | from ..contracts import DetectionBox, RunSummary, TreeObservation
+1986 | from ..core.detector import TreeDetector
+1987 | from ..core.tiler import SlidingWindowTiler, apply_nms
+1988 | from ..export.gis import export_tree_observations
+1989 | from ..height.estimator import TreeHeightEstimator
+1990 | from ..log import get_logger
+1991 | from ..utils.raster_io import read_raster_metadata
+1992 | 
+1993 | log = get_logger("pipeline_infer")
+1994 | 
+1995 | def run_single_inference(
+1996 |     image_path: str | Path,
+1997 |     output_dir: str | Path,
+1998 |     config: MhiAppConfig,
+1999 |     weights_path: Optional[str | Path] = None,
+2000 |     conf_threshold: Optional[float] = None,
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 41 页 / 共 60 页 */
+/* ========================================================================= */
+2001 |     iou_threshold: Optional[float] = None,
+2002 |     tile_size: Optional[int] = None,
+2003 |     overlap_rate: Optional[float] = None,
+2004 |     # 多源高程输入参数
+2005 |     chm_path: Optional[str | Path] = None,
+2006 |     dsm_path: Optional[str | Path] = None,
+2007 |     dem_path: Optional[str | Path] = None,
+2008 |     las_path: Optional[str | Path] = None,
+2009 |     las_grid_size: Optional[float] = None,
+2010 |     # 成果导出格式
+2011 |     export_format: str = "shp",
+2012 |     draw_preview: bool = True,
+2013 |     run_id: Optional[str] = None,
+2014 | ) -> RunSummary:
+2015 |     """端到端执行单景正射影像的单木识别与树高解译."""
+2016 |     t_start = time.time()
+2017 |     img_file = Path(image_path)
+2018 |     out_dir = Path(output_dir)
+2019 |     out_dir.mkdir(parents=True, exist_ok=True)
+2020 | 
+2021 |     if not img_file.exists():
+2022 |         raise FileNotFoundError(f"找不到正射影像文件: {img_file}")
+2023 | 
+2024 |     log.info("========== [任务启动] 单景正射影像综合监测流水线 ==========")
+2025 |     log.info("输入影像: '{}' 输出目录: '{}'", img_file.name, out_dir)
+2026 | 
+2027 |     # 1. 探测遥感影像元数据
+2028 |     meta = read_raster_metadata(img_file)
+2029 |     width = meta.width
+2030 |     height = meta.height
+2031 |     bands = meta.count
+2032 |     transform = meta.transform
+2033 |     crs = meta.crs
+2034 |     nodata = meta.nodata
+2035 |     crs_wkt = crs.to_wkt() if crs else None
+2036 |     gsd_m = meta.gsd_x_m
+2037 |     coverage_hm2 = meta.coverage_area_hm2
+2038 | 
+2039 |     log.info(
+2040 |         "影像规格: 分辨率={}x{} 波段数={} GSD={:.4f}m 覆盖面积={:.3f}hm² 坐标系={}",
+2041 |         width, height, bands, gsd_m, coverage_hm2, crs.to_string() if crs else "未知"
+2042 |     )
+2043 | 
+2044 |     # 2. 初始化目标检测器与滑动切片器
+2045 |     weights = weights_path or config.detection.weights
+2046 |     detector = TreeDetector(
+2047 |         weights_path=weights,
+2048 |         conf_threshold=conf_threshold if conf_threshold is not None else config.detection.conf_threshold,
+2049 |         iou_threshold=iou_threshold if iou_threshold is not None else config.detection.iou_threshold,
+2050 |         model_input=config.detection.model_input,
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 42 页 / 共 60 页 */
+/* ========================================================================= */
+2051 |         device=config.detection.device,
+2052 |     )
+2053 | 
+2054 |     t_size = tile_size or config.detection.tile_size
+2055 |     o_rate = overlap_rate if overlap_rate is not None else config.detection.overlap_rate
+2056 |     tiler = SlidingWindowTiler(tile_size=t_size, overlap_rate=o_rate)
+2057 |     windows = tiler.generate_windows(width, height)
+2058 |     log.info("生成滑动推理窗口: 切片边长={}px 重叠率={:.1%} 总切片数={}", t_size, o_rate, len(windows))
+2059 | 
+2060 |     # 3. 流式分块推断与目标收集
+2061 |     all_raw_detections: List[DetectionBox] = []
+2062 |     with rasterio.open(img_file) as src:
+2063 |         valid_tile_count = 0
+2064 |         for i, win in enumerate(windows):
+2065 |             # 仅读取前 3 波段 (RGB)
+2066 |             read_bands = min(3, bands)
+2067 |             indexes = list(range(1, read_bands + 1))
+2068 |             patch_data = src.read(indexes=indexes, window=win)
+2069 |             # 转换为 HxWxC
+2070 |             patch_rgb = np.transpose(patch_data, (1, 2, 0))
+2071 | 
+2072 |             if not tiler.is_tile_valid(patch_rgb, nodata_val=nodata):
+2073 |                 continue
+2074 | 
+2075 |             valid_tile_count += 1
+2076 |             boxes = detector.predict_patch(
+2077 |                 patch_rgb,
+2078 |                 offset_x=float(win.col_off),
+2079 |                 offset_y=float(win.row_off),
+2080 |             )
+2081 |             all_raw_detections.extend(boxes)
+2082 | 
+2083 |     log.info("切片推理完毕: 有效前景切片={}/{} 原始检出目标框={}", valid_tile_count, len(windows), len(all_raw_detections))
+2084 | 
+2085 |     # 4. 全局跨切片边界 NMS 去重
+2086 |     merged_boxes = apply_nms(all_raw_detections, iou_threshold=detector.iou_threshold)
+2087 |     log.info("跨切片 NMS 融合完毕: 去重保留植株目标数={}", len(merged_boxes))
+2088 |     detector.release()
+2089 | 
+2090 |     # 5. 构造成单木观测实体 (TreeObservation)
+2091 |     observations: List[TreeObservation] = []
+2092 |     species_counter: Dict[str, int] = {}
+2093 | 
+2094 |     for idx, b in enumerate(merged_boxes):
+2095 |         tree_id = f"T_{idx+1:06d}"
+2096 |         species_counter[b.class_name] = species_counter.get(b.class_name, 0) + 1
+2097 | 
+2098 |         # 换算地理坐标
+2099 |         geo_x0, geo_y0 = xy(transform, b.ymin, b.xmin)
+2100 |         geo_x1, geo_y1 = xy(transform, b.ymax, b.xmax)
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 43 页 / 共 60 页 */
+/* ========================================================================= */
+2101 |         min_x, max_x = min(geo_x0, geo_x1), max(geo_x0, geo_x1)
+2102 |         min_y, max_y = min(geo_y0, geo_y1), max(geo_y0, geo_y1)
+2103 | 
+2104 |         c_x = (min_x + max_x) / 2.0
+2105 |         c_y = (min_y + max_y) / 2.0
+2106 |         crown_geom = shapely_box(min_x, min_y, max_x, max_y)
+2107 | 
+2108 |         # 估算冠幅地理物理长宽 (m)
+2109 |         width_m = (b.xmax - b.xmin) * meta.gsd_x_m
+2110 |         height_m = (b.ymax - b.ymin) * meta.gsd_y_m
+2111 |         crown_area_m2 = width_m * height_m
+2112 | 
+2113 |         observations.append(
+2114 |             TreeObservation(
+2115 |                 tree_id=tree_id,
+2116 |                 class_name=b.class_name,
+2117 |                 confidence=b.confidence,
+2118 |                 box_px=(b.xmin, b.ymin, b.xmax, b.ymax),
+2119 |                 center_geo=(c_x, c_y),
+2120 |                 crown_geom_geo=crown_geom,
+2121 |                 crown_area_m2=crown_area_m2,
+2122 |                 crown_width_m=width_m,
+2123 |                 crown_height_m=height_m,
+2124 |             )
+2125 |         )
+2126 | 
+2127 |     # 6. 多源高程驱动的营造林株高反演 (若提供了对应数据)
+2128 |     height_estimator = TreeHeightEstimator.from_inputs(
+2129 |         chm_path=chm_path,
+2130 |         dsm_path=dsm_path,
+2131 |         dem_path=dem_path,
+2132 |         las_path=las_path,
+2133 |         las_grid_size=las_grid_size or config.height.las_grid_size,
+2134 |         min_valid_height=config.height.min_valid_height,
+2135 |         max_valid_height=config.height.max_valid_height,
+2136 |     )
+2137 | 
+2138 |     height_summary: Dict[str, float] = {}
+2139 |     if height_estimator is not None:
+2140 |         observations = height_estimator.annotate_observations(observations, transform)
+2141 |         valid_heights = [
+2142 |             obs.height_metrics.h_max
+2143 |             for obs in observations
+2144 |             if obs.height_metrics and obs.height_metrics.h_max > 0.0
+2145 |         ]
+2146 |         if valid_heights:
+2147 |             height_summary = {
+2148 |                 "avg_height_m": round(float(np.mean(valid_heights)), 2),
+2149 |                 "max_height_m": round(float(np.max(valid_heights)), 2),
+2150 |                 "min_height_m": round(float(np.min(valid_heights)), 2),
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 44 页 / 共 60 页 */
+/* ========================================================================= */
+2151 |                 "p95_height_m": round(float(np.percentile(valid_heights, 95)), 2),
+2152 |             }
+2153 |             log.info("营造林株高统计汇总: 均高={:.2f}m 最大高={:.2f}m P95={:.2f}m",
+2154 |                      height_summary["avg_height_m"], height_summary["max_height_m"], height_summary["p95_height_m"])
+2155 | 
+2156 |     # 7. 导出空间矢量与报表文件
+2157 |     stem_name = img_file.stem
+2158 |     vec_path = out_dir / f"{stem_name}_trees"
+2159 |     saved_vec = export_tree_observations(
+2160 |         observations,
+2161 |         output_path=vec_path,
+2162 |         crs_wkt=crs_wkt,
+2163 |         export_format=export_format,
+2164 |     )
+2165 |     # 同时生成一份便于直接浏览的 CSV
+2166 |     csv_path = out_dir / f"{stem_name}_trees.csv"
+2167 |     export_tree_observations(observations, output_path=csv_path, export_format="csv")
+2168 | 
+2169 |     elapsed = round(time.time() - t_start, 2)
+2170 |     density = round(len(observations) / max(0.001, coverage_hm2), 1) if coverage_hm2 else None
+2171 | 
+2172 |     summary = RunSummary(
+2173 |         image_name=img_file.name,
+2174 |         image_path=str(img_file),
+2175 |         run_id=run_id or "run_local",
+2176 |         timestamp=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+2177 |         width_px=width,
+2178 |         height_px=height,
+2179 |         gsd_m=round(gsd_m, 4) if gsd_m else None,
+2180 |         coverage_area_hm2=coverage_hm2,
+2181 |         crs_wkt=crs_wkt,
+2182 |         tree_count=len(observations),
+2183 |         tree_species_distribution=species_counter,
+2184 |         tree_density_per_hm2=density,
+2185 |         tree_height_summary=height_summary,
+2186 |         vector_paths={"vector": str(saved_vec), "csv": str(csv_path)},
+2187 |         elapsed_seconds=elapsed,
+2188 |     )
+2189 | 
+2190 |     log.info("========== [任务完成] 单木识别与株高反演耗时: {:.2f}s ==========", elapsed)
+2191 |     return summary
+2192 | """批量高通量数据解译与 500 公顷实践验证流水线 (run_batch_inference).
+2193 | 
+2194 | 支持全目录正射影像自动化巡检、多源高程自动配对解译、互花米草入侵检测联动、指标累计汇算与生态实践总结报告导出.
+2195 | """
+2196 | from __future__ import annotations
+2197 | 
+2198 | import datetime
+2199 | import time
+2200 | from pathlib import Path
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 45 页 / 共 60 页 */
+/* ========================================================================= */
+2201 | from typing import Dict, List, Optional
+2202 | import pandas as pd
+2203 | 
+2204 | from ..config import MhiAppConfig
+2205 | from ..contracts import RunSummary
+2206 | from ..invasion.segmenter import SpartinaSegmenter
+2207 | from ..log import get_logger
+2208 | from ..report.renderer import EcologicalReportRenderer
+2209 | from .infer import run_single_inference
+2210 | 
+2211 | log = get_logger("pipeline_batch")
+2212 | 
+2213 | def _find_matching_multisource(stem: str, directory: Optional[str | Path], extensions: tuple) -> Optional[Path]:
+2214 |     """根据正射影像名在对应目录中模糊匹配同名高程/点云文件."""
+2215 |     if not directory:
+2216 |         return None
+2217 |     dir_p = Path(directory)
+2218 |     if not dir_p.exists():
+2219 |         return None
+2220 | 
+2221 |     # 精确匹配
+2222 |     for ext in extensions:
+2223 |         candidate = dir_p / f"{stem}{ext}"
+2224 |         if candidate.exists():
+2225 |             return candidate
+2226 | 
+2227 |     # 模糊包含匹配
+2228 |     for f in dir_p.iterdir():
+2229 |         if f.is_file() and f.suffix.lower() in extensions and stem in f.stem:
+2230 |             return f
+2231 |     return None
+2232 | 
+2233 | def run_batch_inference(
+2234 |     input_dir: str | Path,
+2235 |     output_dir: str | Path,
+2236 |     config: MhiAppConfig,
+2237 |     # 多源高程匹配目录 (可选)
+2238 |     chm_dir: Optional[str | Path] = None,
+2239 |     dsm_dir: Optional[str | Path] = None,
+2240 |     dem_dir: Optional[str | Path] = None,
+2241 |     las_dir: Optional[str | Path] = None,
+2242 |     # 互花米草入侵种联动参数
+2243 |     check_invasion: bool = False,
+2244 |     invasion_weights: Optional[str | Path] = None,
+2245 |     invasion_tile_size: int = 2048,
+2246 |     min_invasion_area_m2: float = 10.0,
+2247 |     # 选项
+2248 |     file_glob: str = "*.tif",
+2249 |     export_format: str = "shp",
+2250 |     generate_report: bool = True,
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 46 页 / 共 60 页 */
+/* ========================================================================= */
+2251 |     run_id: Optional[str] = None,
+2252 | ) -> List[RunSummary]:
+2253 |     """批量执行目录下全部正射影像的单木识别、株高反演与入侵种综合解译."""
+2254 |     t_start = time.time()
+2255 |     in_dir = Path(input_dir)
+2256 |     out_dir = Path(output_dir)
+2257 |     out_dir.mkdir(parents=True, exist_ok=True)
+2258 | 
+2259 |     if not in_dir.exists():
+2260 |         raise FileNotFoundError(f"找不到输入目录: {in_dir}")
+2261 | 
+2262 |     # 扫描支持的正射大图
+2263 |     images = sorted(list(in_dir.glob(file_glob)))
+2264 |     if not images:
+2265 |         images = sorted(list(in_dir.glob("*.tiff")))
+2266 | 
+2267 |     log.info("========== [批量任务启动] 500公顷规模化遥感解译流水线 ==========")
+2268 |     log.info(
+2269 |         "扫描目录: '{}' 匹配通配符: '{}' 检索到正射影像数: {} 入侵联动: {}",
+2270 |         in_dir, file_glob, len(images), "启用" if check_invasion else "未启用"
+2271 |     )
+2272 | 
+2273 |     if not images:
+2274 |         log.warning("未检索到任何符合条件的影像文件，批量任务终止")
+2275 |         return []
+2276 | 
+2277 |     # 若启用入侵种联动检测，预先初始化分割器
+2278 |     spartina_segmenter: Optional[SpartinaSegmenter] = None
+2279 |     if check_invasion:
+2280 |         inv_w = invasion_weights or config.invasion.weights
+2281 |         spartina_segmenter = SpartinaSegmenter(
+2282 |             weights_path=inv_w,
+2283 |             tile_size=invasion_tile_size or config.invasion.tile_size,
+2284 |             min_patch_area_m2=min_invasion_area_m2 or config.invasion.min_patch_area_m2,
+2285 |             conf_threshold=config.invasion.conf_threshold,
+2286 |         )
+2287 | 
+2288 |     summaries: List[RunSummary] = []
+2289 |     total_area_hm2 = 0.0
+2290 |     total_tree_count = 0
+2291 |     total_invasion_area_hm2 = 0.0
+2292 | 
+2293 |     for i, img_p in enumerate(images, 1):
+2294 |         log.info(">>> 正在处理第 [{}/{}] 景影像: '{}'", i, len(images), img_p.name)
+2295 |         stem = img_p.stem
+2296 | 
+2297 |         # 智能搜寻配对的多源高程数据
+2298 |         matched_chm = _find_matching_multisource(stem, chm_dir, (".tif", ".tiff"))
+2299 |         matched_dsm = _find_matching_multisource(stem, dsm_dir, (".tif", ".tiff"))
+2300 |         matched_dem = _find_matching_multisource(stem, dem_dir, (".tif", ".tiff"))
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 47 页 / 共 60 页 */
+/* ========================================================================= */
+2301 |         matched_las = _find_matching_multisource(stem, las_dir, (".las", ".laz"))
+2302 | 
+2303 |         img_out_dir = out_dir / stem
+2304 |         try:
+2305 |             # 1. 单木感知与株高反演
+2306 |             summary = run_single_inference(
+2307 |                 image_path=img_p,
+2308 |                 output_dir=img_out_dir,
+2309 |                 config=config,
+2310 |                 chm_path=matched_chm,
+2311 |                 dsm_path=matched_dsm,
+2312 |                 dem_path=matched_dem,
+2313 |                 las_path=matched_las,
+2314 |                 export_format=export_format,
+2315 |                 run_id=run_id,
+2316 |             )
+2317 | 
+2318 |             # 2. 联动外来入侵种 (互花米草) 大尺度斑块分割
+2319 |             if check_invasion and spartina_segmenter is not None:
+2320 |                 log.info("联动执行互花米草斑块分割: '{}'", img_p.name)
+2321 |                 inv_patches = spartina_segmenter.segment_image(
+2322 |                     image_path=img_p,
+2323 |                     output_dir=img_out_dir,
+2324 |                     export_format=export_format,
+2325 |                 )
+2326 |                 summary.invasion_patch_count = len(inv_patches)
+2327 |                 summary.invasion_total_area_hm2 = sum(p.area_hm2 for p in inv_patches)
+2328 |                 if summary.coverage_area_hm2 and summary.coverage_area_hm2 > 0:
+2329 |                     summary.invasion_ratio_percent = round(
+2330 |                         (summary.invasion_total_area_hm2 / summary.coverage_area_hm2) * 100.0, 2
+2331 |                     )
+2332 |                 summary.vector_paths["invasion_spartina"] = str(
+2333 |                     img_out_dir / f"{stem}_spartina.{export_format}"
+2334 |                 )
+2335 |                 total_invasion_area_hm2 += summary.invasion_total_area_hm2
+2336 | 
+2337 |             summaries.append(summary)
+2338 |             if summary.coverage_area_hm2:
+2339 |                 total_area_hm2 += summary.coverage_area_hm2
+2340 |             total_tree_count += summary.tree_count
+2341 | 
+2342 |         except Exception as e:
+2343 |             log.exception("处理影像 '{}' 时发生异常: {}", img_p.name, e)
+2344 | 
+2345 |     elapsed_all = round(time.time() - t_start, 2)
+2346 |     log.info(
+2347 |         "========== [批量任务完成] 完成影像={}/{} 累计面积={:.2f}hm² 检出红树={}株 米草入侵={:.3f}hm² 耗时={:.2f}s ==========",
+2348 |         len(summaries), len(images), total_area_hm2, total_tree_count, total_invasion_area_hm2, elapsed_all
+2349 |     )
+2350 | 
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 48 页 / 共 60 页 */
+/* ========================================================================= */
+2351 |     # 导出批量结构化汇总表 (CSV)
+2352 |     if summaries:
+2353 |         csv_rows = []
+2354 |         for s in summaries:
+2355 |             h_mean = s.tree_height_summary.get("mean_m") or s.tree_height_summary.get("avg_height_m")
+2356 |             csv_rows.append({
+2357 |                 "image_name": s.image_name,
+2358 |                 "coverage_area_hm2": s.coverage_area_hm2,
+2359 |                 "tree_count": s.tree_count,
+2360 |                 "tree_density_per_hm2": s.tree_density_per_hm2,
+2361 |                 "avg_tree_height_m": h_mean,
+2362 |                 "invasion_patch_count": s.invasion_patch_count,
+2363 |                 "invasion_total_area_hm2": s.invasion_total_area_hm2,
+2364 |                 "invasion_ratio_pct": s.invasion_ratio_percent,
+2365 |                 "elapsed_seconds": s.elapsed_seconds,
+2366 |             })
+2367 |         csv_path = out_dir / "batch_summary.csv"
+2368 |         pd.DataFrame(csv_rows).to_csv(csv_path, index=False, encoding="utf-8-sig")
+2369 |         log.info("批量统计汇总表导出成功: '{}'", csv_path)
+2370 | 
+2371 |     # 导出实践应用综合总结报告 (Markdown)
+2372 |     if generate_report and summaries:
+2373 |         report_path = out_dir / "红树林识别模型实践应用与数据处理报告.md"
+2374 |         EcologicalReportRenderer.render_markdown_report(
+2375 |             summaries=summaries,
+2376 |             report_file=report_path,
+2377 |             total_elapsed_seconds=elapsed_all,
+2378 |             title="红树林识别模型实践应用与数据处理报告 (500公顷规模化解译)",
+2379 |         )
+2380 |         log.info("实践应用总结报告导出成功: '{}'", report_path)
+2381 | 
+2382 |     return summaries
+2383 | """互花米草 (Spartina) 小样本 YOLO-Seg 分割数据集生成工具.
+2384 | 
+2385 | 从大幅面正射影像 (TIF) 与地理标注矢量 (SHP) 中切取高信度切片，
+2386 | 自动完成投影对齐、边界裁剪、坐标归一化转换、负样本补充与 train/val 划分。
+2387 | """
+2388 | 
+2389 | from __future__ import annotations
+2390 | 
+2391 | import argparse
+2392 | import random
+2393 | import shutil
+2394 | from pathlib import Path
+2395 | from typing import Any, Dict, List, Tuple
+2396 | 
+2397 | import geopandas as gpd
+2398 | import numpy as np
+2399 | from PIL import Image
+2400 | import rasterio
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 49 页 / 共 60 页 */
+/* ========================================================================= */
+2401 | from rasterio.windows import Window
+2402 | from shapely.geometry import MultiPolygon, Polygon, box
+2403 | 
+2404 | from mds_height_invasion.log import get_logger
+2405 | 
+2406 | logger = get_logger("spartina_dataset_prep")
+2407 | 
+2408 | def _get_polygon_candidates(
+2409 |     polys: List[Polygon | MultiPolygon],
+2410 |     inv_t: rasterio.Affine,
+2411 |     transform: rasterio.Affine,
+2412 |     w_tif: int,
+2413 |     h_tif: int,
+2414 |     tile_size: int = 1024,
+2415 |     step: int = 800,
+2416 | ) -> List[Tuple[int, int]]:
+2417 |     """根据多边形分布生成覆盖切片窗口左上角 (col_off, row_off)."""
+2418 |     candidate_windows: List[Tuple[int, int]] = []
+2419 | 
+2420 |     for poly in polys:
+2421 |         minx, miny, maxx, maxy = poly.bounds
+2422 |         c1, r1 = inv_t * (minx, maxy)
+2423 |         c2, r2 = inv_t * (maxx, miny)
+2424 |         col_min, col_max = min(c1, c2), max(c1, c2)
+2425 |         row_min, row_max = min(r1, r2), max(r1, r2)
+2426 | 
+2427 |         pw = col_max - col_min
+2428 |         ph = row_max - row_min
+2429 | 
+2430 |         if pw <= tile_size and ph <= tile_size:
+2431 |             # 尺寸小于切片，以多边形中心为切片中心
+2432 |             c_cen = (col_min + col_max) / 2
+2433 |             r_cen = (row_min + row_max) / 2
+2434 |             c_off = int(np.clip(c_cen - tile_size / 2, 0, w_tif - tile_size))
+2435 |             r_off = int(np.clip(r_cen - tile_size / 2, 0, h_tif - tile_size))
+2436 |             candidate_windows.append((c_off, r_off))
+2437 |         else:
+2438 |             # 较大连片斑块，按步长平铺网格覆盖
+2439 |             for c_start in range(int(col_min), int(col_max), step):
+2440 |                 for r_start in range(int(row_min), int(row_max), step):
+2441 |                     c_off = int(np.clip(c_start, 0, w_tif - tile_size))
+2442 |                     r_off = int(np.clip(r_start, 0, h_tif - tile_size))
+2443 |                     p1 = transform * (c_off, r_off)
+2444 |                     p2 = transform * (c_off + tile_size, r_off + tile_size)
+2445 |                     w_box = box(
+2446 |                         min(p1[0], p2[0]), min(p1[1], p2[1]),
+2447 |                         max(p1[0], p2[0]), max(p1[1], p2[1]),
+2448 |                     )
+2449 |                     if poly.intersects(w_box):
+2450 |                         candidate_windows.append((c_off, r_off))
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 50 页 / 共 60 页 */
+/* ========================================================================= */
+2451 | 
+2452 |     # 去重
+2453 |     unique_windows: List[Tuple[int, int]] = []
+2454 |     seen = set()
+2455 |     for c, r in candidate_windows:
+2456 |         if (c, r) not in seen:
+2457 |             seen.add((c, r))
+2458 |             unique_windows.append((c, r))
+2459 | 
+2460 |     return unique_windows
+2461 | 
+2462 | def _select_high_coverage_tiles(
+2463 |     candidate_windows: List[Tuple[int, int]],
+2464 |     polys: List[Polygon | MultiPolygon],
+2465 |     transform: rasterio.Affine,
+2466 |     tile_size: int = 1024,
+2467 |     coverage_target: float = 0.90,
+2468 | ) -> List[Tuple[int, int]]:
+2469 |     """贪心法选取高覆盖率正样本切片子集."""
+2470 |     poly_boxes = []
+2471 |     for c, r in candidate_windows:
+2472 |         p1 = transform * (c, r)
+2473 |         p2 = transform * (c + tile_size, r + tile_size)
+2474 |         b = box(
+2475 |             min(p1[0], p2[0]), min(p1[1], p2[1]),
+2476 |             max(p1[0], p2[0]), max(p1[1], p2[1]),
+2477 |         )
+2478 |         poly_boxes.append(b)
+2479 | 
+2480 |     poly_areas = [p.area for p in polys]
+2481 |     covered_poly_area = np.zeros(len(polys))
+2482 |     selected_indices: List[int] = []
+2483 | 
+2484 |     for i, b in enumerate(poly_boxes):
+2485 |         has_new = False
+2486 |         for p_id, p in enumerate(polys):
+2487 |             if p.intersects(b):
+2488 |                 inter_area = p.intersection(b).area
+2489 |                 if covered_poly_area[p_id] < coverage_target * poly_areas[p_id]:
+2490 |                     has_new = True
+2491 |                 covered_poly_area[p_id] += inter_area
+2492 |         if has_new:
+2493 |             selected_indices.append(i)
+2494 | 
+2495 |     # 兜底：若仍有个别小多边形未达到目标，补充包含它的窗口
+2496 |     for p_id, p in enumerate(polys):
+2497 |         if covered_poly_area[p_id] < 0.5 * poly_areas[p_id]:
+2498 |             for i, b in enumerate(poly_boxes):
+2499 |                 if i not in selected_indices and p.intersects(b):
+2500 |                     selected_indices.append(i)
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 51 页 / 共 60 页 */
+/* ========================================================================= */
+2501 |                     covered_poly_area[p_id] += p.intersection(b).area
+2502 |                     break
+2503 | 
+2504 |     selected_tiles = [candidate_windows[i] for i in selected_indices]
+2505 |     return selected_tiles
+2506 | 
+2507 | def _find_negative_tiles(
+2508 |     src: rasterio.DatasetReader,
+2509 |     grass_union: Polygon | MultiPolygon,
+2510 |     tile_size: int = 1024,
+2511 |     neg_count: int = 15,
+2512 |     buffer_dist: float = 100.0,
+2513 | ) -> List[Tuple[int, int]]:
+2514 |     """在远离互花米草的非空区域采样高信度背景负样本切片."""
+2515 |     transform = src.transform
+2516 |     w_tif, h_tif = src.width, src.height
+2517 |     grass_buffer = grass_union.buffer(buffer_dist)
+2518 | 
+2519 |     candidates: List[Tuple[int, int]] = []
+2520 |     # 按步长 2048 粗筛
+2521 |     step = 2048
+2522 |     for r in range(1000, h_tif - tile_size - 1000, step):
+2523 |         for c in range(1000, w_tif - tile_size - 1000, step):
+2524 |             p1 = transform * (c, r)
+2525 |             p2 = transform * (c + tile_size, r + tile_size)
+2526 |             tb = box(
+2527 |                 min(p1[0], p2[0]), min(p1[1], p2[1]),
+2528 |                 max(p1[0], p2[0]), max(p1[1], p2[1]),
+2529 |             )
+2530 |             if not tb.intersects(grass_buffer):
+2531 |                 # 快速验证切片非 nodata
+2532 |                 img = src.read(window=Window(c, r, tile_size, tile_size))
+2533 |                 if img.shape[0] >= 4:
+2534 |                     valid_mask = img[3] > 0
+2535 |                 else:
+2536 |                     valid_mask = img[:3].sum(axis=0) > 0
+2537 | 
+2538 |                 if np.mean(valid_mask) > 0.98 and np.std(img[:3]) > 10:
+2539 |                     candidates.append((c, r))
+2540 | 
+2541 |     if len(candidates) <= neg_count:
+2542 |         return candidates
+2543 | 
+2544 |     # 均匀抽样 neg_count 个
+2545 |     step_idx = max(1, len(candidates) // neg_count)
+2546 |     selected = [candidates[i] for i in range(0, len(candidates), step_idx)][:neg_count]
+2547 |     return selected
+2548 | 
+2549 | def _extract_yolo_labels_for_tile(
+2550 |     c_off: int,
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 52 页 / 共 60 页 */
+/* ========================================================================= */
+2551 |     r_off: int,
+2552 |     tile_size: int,
+2553 |     transform: rasterio.Affine,
+2554 |     inv_t: rasterio.Affine,
+2555 |     gdf: gpd.GeoDataFrame,
+2556 |     min_area_px: float = 50.0,
+2557 |     simplify_tol: float = 0.5,
+2558 | ) -> List[str]:
+2559 |     """计算单个切片与所有互花米草多边形的相交区域并转为 YOLO-Seg txt 行."""
+2560 |     p1 = transform * (c_off, r_off)
+2561 |     p2 = transform * (c_off + tile_size, r_off + tile_size)
+2562 |     tile_box = box(
+2563 |         min(p1[0], p2[0]), min(p1[1], p2[1]),
+2564 |         max(p1[0], p2[0]), max(p1[1], p2[1]),
+2565 |     )
+2566 | 
+2567 |     # 像元面积转换
+2568 |     px_area_m2 = abs(transform.a * transform.e)
+2569 |     min_area_geo = min_area_px * px_area_m2
+2570 | 
+2571 |     label_lines: List[str] = []
+2572 | 
+2573 |     for geom in gdf.geometry:
+2574 |         if not geom.intersects(tile_box):
+2575 |             continue
+2576 | 
+2577 |         clipped = geom.intersection(tile_box)
+2578 |         if clipped.is_empty:
+2579 |             continue
+2580 | 
+2581 |         # 展开 MultiPolygon
+2582 |         sub_polys: List[Polygon] = []
+2583 |         if clipped.geom_type == "Polygon":
+2584 |             sub_polys.append(clipped)
+2585 |         elif clipped.geom_type == "MultiPolygon":
+2586 |             sub_polys.extend([p for p in clipped.geoms if p.geom_type == "Polygon"])
+2587 | 
+2588 |         for p in sub_polys:
+2589 |             if p.area < min_area_geo:
+2590 |                 continue
+2591 | 
+2592 |             # 拓扑简化保持紧凑
+2593 |             if simplify_tol > 0:
+2594 |                 p_simplified = p.simplify(simplify_tol * abs(transform.a), preserve_topology=True)
+2595 |                 if p_simplified.geom_type == "Polygon":
+2596 |                     p = p_simplified
+2597 | 
+2598 |             coords = list(p.exterior.coords)
+2599 |             norm_pts: List[str] = []
+2600 |             for gx, gy in coords:
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 53 页 / 共 60 页 */
+/* ========================================================================= */
+2601 |                 col, row = inv_t * (gx, gy)
+2602 |                 nx = np.clip((col - c_off) / tile_size, 0.0, 1.0)
+2603 |                 ny = np.clip((row - r_off) / tile_size, 0.0, 1.0)
+2604 |                 norm_pts.extend([f"{nx:.6f}", f"{ny:.6f}"])
+2605 | 
+2606 |             # 至少需要 3 个顶点 (6 个数值)
+2607 |             if len(norm_pts) >= 6:
+2608 |                 label_lines.append("0 " + " ".join(norm_pts))
+2609 | 
+2610 |     return label_lines
+2611 | 
+2612 | def build_spartina_dataset(
+2613 |     tif_path: str | Path,
+2614 |     shp_path: str | Path,
+2615 |     output_dir: str | Path,
+2616 |     tile_size: int = 1024,
+2617 |     val_ratio: float = 0.2,
+2618 |     neg_count: int = 15,
+2619 |     min_poly_px: float = 50.0,
+2620 |     random_seed: int = 42,
+2621 | ) -> Dict[str, Any]:
+2622 |     """自动化构建互花米草小样本 YOLO-Seg 训练数据集.
+2623 | 
+2624 |     Args:
+2625 |         tif_path: 高分辨率正射影像 (RGB/RGBA) 路径.
+2626 |         shp_path: 互花米草人工或先验分割矢量 (Shapefile) 路径.
+2627 |         output_dir: 数据集输出根目录 (如 data/invasion/spartina_seg_dataset).
+2628 |         tile_size: 训练切片大小 (默认 1024x1024).
+2629 |         val_ratio: 验证集比例 (默认 0.2, 即 8:2 划分).
+2630 |         neg_count: 纯背景负样本切片数量 (默认 15).
+2631 |         min_poly_px: 最小有效多边形相交像素面积阈值 (默认 50).
+2632 |         random_seed: 随机数种子.
+2633 | 
+2634 |     Returns:
+2635 |         数据集构建统计指标字典.
+2636 |     """
+2637 |     tif_p = Path(tif_path).resolve()
+2638 |     shp_p = Path(shp_path).resolve()
+2639 |     out_p = Path(output_dir).resolve()
+2640 | 
+2641 |     if not tif_p.exists():
+2642 |         raise FileNotFoundError(f"TIF 文件不存在: {tif_p}")
+2643 |     if not shp_p.exists():
+2644 |         raise FileNotFoundError(f"SHP 文件不存在: {shp_p}")
+2645 | 
+2646 |     logger.info("开始构建互花米草小样本训练数据集: TIF=%s, SHP=%s", tif_p.name, shp_p.name)
+2647 | 
+2648 |     # 1. 读取 TIF 与矢量
+2649 |     with rasterio.open(tif_p) as src:
+2650 |         tif_crs = src.crs
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 54 页 / 共 60 页 */
+/* ========================================================================= */
+2651 |         transform = src.transform
+2652 |         inv_t = ~transform
+2653 |         w_tif, h_tif = src.width, src.height
+2654 | 
+2655 |         gdf = gpd.read_file(shp_p)
+2656 |         if gdf.crs != tif_crs:
+2657 |             logger.info("重新投影矢量数据: %s -> %s", gdf.crs, tif_crs)
+2658 |             gdf = gdf.to_crs(tif_crs)
+2659 | 
+2660 |         polys = list(gdf.geometry)
+2661 |         logger.info("输入矢量多边形数量: %d, 总面积: %.2f m²", len(polys), gdf.area.sum())
+2662 | 
+2663 |         # 2. 筛选正样本覆盖切片
+2664 |         candidates = _get_polygon_candidates(
+2665 |             polys, inv_t, transform, w_tif, h_tif, tile_size=tile_size, step=800
+2666 |         )
+2667 |         selected_pos_tiles = _select_high_coverage_tiles(
+2668 |             candidates, polys, transform, tile_size=tile_size, coverage_target=0.90
+2669 |         )
+2670 |         logger.info("优选正样本切片窗口数量: %d (覆盖全部 %d 个多边形)", len(selected_pos_tiles), len(polys))
+2671 | 
+2672 |         # 3. 采样纯背景负样本
+2673 |         grass_union = gdf.union_all() if hasattr(gdf, "union_all") else gdf.unary_union
+2674 |         selected_neg_tiles = _find_negative_tiles(
+2675 |             src, grass_union, tile_size=tile_size, neg_count=neg_count, buffer_dist=100.0
+2676 |         )
+2677 |         logger.info("优选背景负样本切片数量: %d", len(selected_neg_tiles))
+2678 | 
+2679 |         # 4. 准备目录结构
+2680 |         img_train_dir = out_p / "images" / "train"
+2681 |         img_val_dir = out_p / "images" / "val"
+2682 |         lbl_train_dir = out_p / "labels" / "train"
+2683 |         lbl_val_dir = out_p / "labels" / "val"
+2684 | 
+2685 |         for d in [img_train_dir, img_val_dir, lbl_train_dir, lbl_val_dir]:
+2686 |             if d.exists():
+2687 |                 shutil.rmtree(d)
+2688 |             d.mkdir(parents=True, exist_ok=True)
+2689 | 
+2690 |         # 5. 划分数据集 (分层打乱)
+2691 |         rng = random.Random(random_seed)
+2692 |         rng.shuffle(selected_pos_tiles)
+2693 |         rng.shuffle(selected_neg_tiles)
+2694 | 
+2695 |         n_pos_val = int(len(selected_pos_tiles) * val_ratio)
+2696 |         pos_val = selected_pos_tiles[:n_pos_val]
+2697 |         pos_train = selected_pos_tiles[n_pos_val:]
+2698 | 
+2699 |         n_neg_val = max(1, int(len(selected_neg_tiles) * val_ratio))
+2700 |         neg_val = selected_neg_tiles[:n_neg_val]
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 55 页 / 共 60 页 */
+/* ========================================================================= */
+2701 |         neg_train = selected_neg_tiles[n_neg_val:]
+2702 | 
+2703 |         all_tasks = [
+2704 |             (pos_train, "train", True),
+2705 |             (pos_val, "val", True),
+2706 |             (neg_train, "train", False),
+2707 |             (neg_val, "val", False),
+2708 |         ]
+2709 | 
+2710 |         tile_counter = 0
+2711 |         total_poly_labels = 0
+2712 | 
+2713 |         for tile_list, split, is_pos in all_tasks:
+2714 |             target_img_dir = img_train_dir if split == "train" else img_val_dir
+2715 |             target_lbl_dir = lbl_train_dir if split == "train" else lbl_val_dir
+2716 | 
+2717 |             for c_off, r_off in tile_list:
+2718 |                 tile_counter += 1
+2719 |                 prefix = "spartina_pos" if is_pos else "spartina_neg"
+2720 |                 base_name = f"{prefix}_{c_off}_{r_off}"
+2721 | 
+2722 |                 # 读取 RGB 图像并保存高质量 JPEG
+2723 |                 raw = src.read(window=Window(c_off, r_off, tile_size, tile_size))
+2724 |                 # 仅保留前3通道 RGB
+2725 |                 rgb = raw[:3].transpose(1, 2, 0)
+2726 |                 if rgb.dtype != np.uint8:
+2727 |                     rgb = np.clip(rgb, 0, 255).astype(np.uint8)
+2728 | 
+2729 |                 img = Image.fromarray(rgb)
+2730 |                 img_path = target_img_dir / f"{base_name}.jpg"
+2731 |                 img.save(img_path, format="JPEG", quality=95)
+2732 | 
+2733 |                 # 生成 label 文件
+2734 |                 lbl_path = target_lbl_dir / f"{base_name}.txt"
+2735 |                 if is_pos:
+2736 |                     lines = _extract_yolo_labels_for_tile(
+2737 |                         c_off, r_off, tile_size, transform, inv_t, gdf, min_area_px=min_poly_px
+2738 |                     )
+2739 |                     with open(lbl_path, "w", encoding="utf-8") as f:
+2740 |                         if lines:
+2741 |                             f.write("\n".join(lines) + "\n")
+2742 |                     total_poly_labels += len(lines)
+2743 |                 else:
+2744 |                     # 负样本为空 txt
+2745 |                     lbl_path.touch()
+2746 | 
+2747 |     # 6. 生成 data.yaml
+2748 |     data_yaml_path = out_p / "data.yaml"
+2749 |     yaml_content = f"""# 互花米草 (Spartina alterniflora) YOLO-Seg 分割小样本数据集
+2750 | path: {out_p.as_posix()}
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 56 页 / 共 60 页 */
+/* ========================================================================= */
+2751 | train: images/train
+2752 | val: images/val
+2753 | 
+2754 | names:
+2755 |   0: spartina
+2756 | """
+2757 |     with open(data_yaml_path, "w", encoding="utf-8") as f:
+2758 |         f.write(yaml_content)
+2759 | 
+2760 |     train_count = len(pos_train) + len(neg_train)
+2761 |     val_count = len(pos_val) + len(neg_val)
+2762 |     total_count = train_count + val_count
+2763 | 
+2764 |     stats = {
+2765 |         "output_dir": str(out_p),
+2766 |         "data_yaml": str(data_yaml_path),
+2767 |         "total_tiles": total_count,
+2768 |         "train_tiles": train_count,
+2769 |         "val_tiles": val_count,
+2770 |         "pos_tiles": len(selected_pos_tiles),
+2771 |         "neg_tiles": len(selected_neg_tiles),
+2772 |         "total_labels": total_poly_labels,
+2773 |         "tile_size": tile_size,
+2774 |     }
+2775 | 
+2776 |     logger.info(
+2777 |         "数据集构建完成: 总切片=%d (训练=%d, 验证=%d, 正样本=%d, 负样本=%d, 标注多边形=%d)",
+2778 |         total_count, train_count, val_count, len(selected_pos_tiles), len(selected_neg_tiles), total_poly_labels
+2779 |     )
+2780 |     return stats
+2781 | 
+2782 | def main() -> None:
+2783 |     """CLI 入口."""
+2784 |     parser = argparse.ArgumentParser(description="互花米草 YOLO-Seg 数据集生成工具")
+2785 |     parser.add_argument("--tif", required=True, help="正射影像 TIF 路径")
+2786 |     parser.add_argument("--shp", required=True, help="互花米草矢量 SHP 路径")
+2787 |     parser.add_argument("--output", required=True, help="数据集输出目录")
+2788 |     parser.add_argument("--tile-size", type=int, default=1024, help="切片尺寸 (默认 1024)")
+2789 |     parser.add_argument("--val-ratio", type=float, default=0.2, help="验证集比例 (默认 0.2)")
+2790 |     parser.add_argument("--neg-count", type=int, default=15, help="负样本切片数量 (默认 15)")
+2791 |     args = parser.parse_args()
+2792 | 
+2793 |     stats = build_spartina_dataset(
+2794 |         tif_path=args.tif,
+2795 |         shp_path=args.shp,
+2796 |         output_dir=args.output,
+2797 |         tile_size=args.tile_size,
+2798 |         val_ratio=args.val_ratio,
+2799 |         neg_count=args.neg_count,
+2800 |     )
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 57 页 / 共 60 页 */
+/* ========================================================================= */
+2801 | 
+2802 |     print("\n" + "=" * 50)
+2803 |     print(" 互花米草小样本训练数据集构建成功！")
+2804 |     print("=" * 50)
+2805 |     for k, v in stats.items():
+2806 |         print(f" - {k}: {v}")
+2807 |     print("=" * 50)
+2808 | 
+2809 | if __name__ == "__main__":
+2810 |     main()
+2811 | 
+2812 | 
+2813 | 
+2814 | 
+2815 | 
+2816 | 
+2817 | 
+2818 | 
+2819 | 
+2820 | 
+2821 | 
+2822 | 
+2823 | 
+2824 | 
+2825 | 
+2826 | 
+2827 | 
+2828 | 
+2829 | 
+2830 | 
+2831 | 
+2832 | 
+2833 | 
+2834 | 
+2835 | 
+2836 | 
+2837 | 
+2838 | 
+2839 | 
+2840 | 
+2841 | 
+2842 | 
+2843 | 
+2844 | 
+2845 | 
+2846 | 
+2847 | 
+2848 | 
+2849 | 
+2850 | 
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 58 页 / 共 60 页 */
+/* ========================================================================= */
+2851 | 
+2852 | 
+2853 | 
+2854 | 
+2855 | 
+2856 | 
+2857 | 
+2858 | 
+2859 | 
+2860 | 
+2861 | 
+2862 | 
+2863 | 
+2864 | 
+2865 | 
+2866 | 
+2867 | 
+2868 | 
+2869 | 
+2870 | 
+2871 | 
+2872 | 
+2873 | 
+2874 | 
+2875 | 
+2876 | 
+2877 | 
+2878 | 
+2879 | 
+2880 | 
+2881 | 
+2882 | 
+2883 | 
+2884 | 
+2885 | 
+2886 | 
+2887 | 
+2888 | 
+2889 | 
+2890 | 
+2891 | 
+2892 | 
+2893 | 
+2894 | 
+2895 | 
+2896 | 
+2897 | 
+2898 | 
+2899 | 
+2900 | 
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 59 页 / 共 60 页 */
+/* ========================================================================= */
+2901 | 
+2902 | 
+2903 | 
+2904 | 
+2905 | 
+2906 | 
+2907 | 
+2908 | 
+2909 | 
+2910 | 
+2911 | 
+2912 | 
+2913 | 
+2914 | 
+2915 | 
+2916 | 
+2917 | 
+2918 | 
+2919 | 
+2920 | 
+2921 | 
+2922 | 
+2923 | 
+2924 | 
+2925 | 
+2926 | 
+2927 | 
+2928 | 
+2929 | 
+2930 | 
+2931 | 
+2932 | 
+2933 | 
+2934 | 
+2935 | 
+2936 | 
+2937 | 
+2938 | 
+2939 | 
+2940 | 
+2941 | 
+2942 | 
+2943 | 
+2944 | 
+2945 | 
+2946 | 
+2947 | 
+2948 | 
+2949 | 
+2950 | 
+
+
+/* ========================================================================= */
+/* 页眉: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统 V1.0 */
+/* 页脚: 第 60 页 / 共 60 页 */
+/* ========================================================================= */
+2951 | 
+2952 | 
+2953 | 
+2954 | 
+2955 | 
+2956 | 
+2957 | 
+2958 | 
+2959 | 
+2960 | 
+2961 | 
+2962 | 
+2963 | 
+2964 | 
+2965 | 
+2966 | 
+2967 | 
+2968 | 
+2969 | 
+2970 | 
+2971 | 
+2972 | 
+2973 | 
+2974 | 
+2975 | 
+2976 | 
+2977 | 
+2978 | 
+2979 | 
+2980 | 
+2981 | 
+2982 | 
+2983 | 
+2984 | 
+2985 | 
+2986 | 
+2987 | 
+2988 | 
+2989 | 
+2990 | 
+2991 | 
+2992 | 
+2993 | 
+2994 | 
+2995 | 
+2996 | 
+2997 | 
+2998 | 
+2999 | 
+3000 | 
+
+
