@@ -116,3 +116,115 @@ def test_cli_help():
     assert "batch" in result.output
     assert "invasion" in result.output
     assert "info" in result.output
+
+
+def test_geo_calc_and_raster_io():
+    from shapely.geometry import box
+    from mds_height_invasion.utils.geo_calc import (
+        compute_pixel_resolution,
+        calculate_polygon_metrics,
+        pixel_box_to_geo_polygon,
+    )
+    from mds_height_invasion.utils.raster_io import (
+        read_raster_metadata,
+        compute_exg_index,
+    )
+
+    transform = from_origin(110.0, 20.0, 0.05, 0.05)
+    crs = rasterio.crs.CRS.from_epsg(32649)  # 投影坐标系 UTM
+
+    gsd_x, gsd_y, px_area = compute_pixel_resolution(transform, crs, 100, 100)
+    assert np.isclose(gsd_x, 0.05)
+    assert np.isclose(gsd_y, 0.05)
+    assert np.isclose(px_area, 0.0025)
+
+    poly = box(0, 0, 10, 10)  # 10x10 = 100 m²
+    area, perim, shape_idx = calculate_polygon_metrics(poly, crs)
+    assert np.isclose(area, 100.0)
+    assert np.isclose(perim, 40.0)
+    assert shape_idx > 1.0  # 正方形形状指数约为 40 / (2 * sqrt(pi*100)) ≈ 1.128
+
+    rgb = np.zeros((3, 50, 50), dtype=np.float32)
+    rgb[1, :, :] = 100.0  # 纯绿
+    exg = compute_exg_index(rgb)
+    assert np.all(exg == 200.0)
+
+
+def test_spartina_segmenter_with_geotiff():
+    from mds_height_invasion.invasion.segmenter import SpartinaSegmenter
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_p = Path(tmpdir)
+        test_tif = tmp_p / "mock_spartina.tif"
+        transform = from_origin(110.0, 20.0, 0.1, 0.1)
+        crs = rasterio.crs.CRS.from_epsg(32649)
+
+        # 构造合成遥感影像: 背景暗水体，中间有大片高绿植被
+        data = np.zeros((3, 200, 200), dtype=np.uint8)
+        data[0, :, :] = 30
+        data[1, :, :] = 40
+        data[2, :, :] = 30
+        # 绿色草甸 (EXG 极高，面积 60x60 = 3600 像元 = 36 m²)
+        data[0, 50:110, 50:110] = 40
+        data[1, 50:110, 50:110] = 220
+        data[2, 50:110, 50:110] = 40
+
+        with rasterio.open(
+            test_tif,
+            "w",
+            driver="GTiff",
+            height=200,
+            width=200,
+            count=3,
+            dtype="uint8",
+            crs=crs,
+            transform=transform,
+        ) as dst:
+            dst.write(data)
+
+        # 测试 baseline EXG 分割
+        segmenter = SpartinaSegmenter(weights_path=None, tile_size=256, min_patch_area_m2=5.0)
+        patches = segmenter.segment_image(test_tif, tmp_p / "out_vec", export_format="geojson")
+
+        assert len(patches) > 0
+        p0 = patches[0]
+        assert p0.area_m2 >= 5.0
+        assert "互花米草" in p0.species
+        assert (tmp_p / "out_vec" / "mock_spartina_spartina.geojson").exists()
+
+
+def test_ecological_report_renderer():
+    from mds_height_invasion.contracts import RunSummary
+    from mds_height_invasion.report.renderer import EcologicalReportRenderer
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_p = Path(tmpdir)
+        rep_file = tmp_p / "test_report.md"
+
+        s1 = RunSummary(
+            image_name="test_site_a.tif",
+            image_path="/path/test_site_a.tif",
+            run_id="run_001",
+            timestamp="2026-09-10 10:00:00",
+            width_px=2000,
+            height_px=2000,
+            gsd_m=0.05,
+            coverage_area_hm2=1.0,
+            crs_wkt="EPSG:32649",
+            tree_count=350,
+            tree_density_per_hm2=350.0,
+            tree_height_summary={"mean_m": 2.4, "max_m": 4.1},
+            invasion_patch_count=3,
+            invasion_total_area_hm2=0.08,
+            invasion_ratio_percent=8.0,
+            elapsed_seconds=12.5,
+        )
+
+        out_path = EcologicalReportRenderer.render_markdown_report([s1], rep_file, total_elapsed_seconds=12.5)
+        assert out_path.exists()
+        content = out_path.read_text(encoding="utf-8")
+        assert "红树林营造林生长监测与入侵物种识别实践应用报告" in content
+        assert "test_site_a.tif" in content
+        assert "350" in content
+        assert "0.080" in content
+

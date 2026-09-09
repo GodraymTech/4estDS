@@ -21,8 +21,10 @@ from ..core.tiler import SlidingWindowTiler, apply_nms
 from ..export.gis import export_tree_observations
 from ..height.estimator import TreeHeightEstimator
 from ..log import get_logger
+from ..utils.raster_io import read_raster_metadata
 
 log = get_logger("pipeline_infer")
+
 
 
 def run_single_inference(
@@ -58,34 +60,16 @@ def run_single_inference(
     log.info("输入影像: '{}' 输出目录: '{}'", img_file.name, out_dir)
 
     # 1. 探测遥感影像元数据
-    with rasterio.open(img_file) as src:
-        width = src.width
-        height = src.height
-        bands = src.count
-        transform = src.transform
-        crs = src.crs
-        nodata = src.nodata
-        crs_wkt = crs.to_wkt() if crs else None
-
-        # 计算像元物理分辨率 (GSD)
-        gsd_x = abs(transform.a)
-        gsd_y = abs(transform.e)
-        gsd_val = (gsd_x + gsd_y) / 2.0
-        
-        # 经纬度米制换算
-        is_geographic = crs and crs.is_geographic
-        if is_geographic:
-            # 取图像中心点纬度
-            _, center_lat = xy(transform, height // 2, width // 2)
-            m_per_deg_lat = 111320.0
-            m_per_deg_lon = m_per_deg_lat * math.cos(math.radians(center_lat))
-            gsd_m = float((gsd_x * m_per_deg_lon + gsd_y * m_per_deg_lat) / 2.0)
-            area_m2 = float(width * height * gsd_x * m_per_deg_lon * gsd_y * m_per_deg_lat)
-        else:
-            gsd_m = float(gsd_val)
-            area_m2 = float(width * height * gsd_x * gsd_y)
-
-        coverage_hm2 = round(area_m2 / 10000.0, 4)
+    meta = read_raster_metadata(img_file)
+    width = meta.width
+    height = meta.height
+    bands = meta.count
+    transform = meta.transform
+    crs = meta.crs
+    nodata = meta.nodata
+    crs_wkt = crs.to_wkt() if crs else None
+    gsd_m = meta.gsd_x_m
+    coverage_hm2 = meta.coverage_area_hm2
 
     log.info(
         "影像规格: 分辨率={}x{} 波段数={} GSD={:.4f}m 覆盖面积={:.3f}hm² 坐标系={}",
@@ -156,14 +140,11 @@ def run_single_inference(
         c_y = (min_y + max_y) / 2.0
         crown_geom = shapely_box(min_x, min_y, max_x, max_y)
 
-        # 估算冠幅地理物理长宽
-        if is_geographic:
-            width_m = (max_x - min_x) * m_per_deg_lon
-            height_m = (max_y - min_y) * m_per_deg_lat
-        else:
-            width_m = max_x - min_x
-            height_m = max_y - min_y
+        # 估算冠幅地理物理长宽 (m)
+        width_m = (b.xmax - b.xmin) * meta.gsd_x_m
+        height_m = (b.ymax - b.ymin) * meta.gsd_y_m
         crown_area_m2 = width_m * height_m
+
 
         observations.append(
             TreeObservation(

@@ -112,6 +112,9 @@ def batch(
     dsm_dir: Optional[str] = typer.Option(None, "--dsm-dir", help="同名 DSM 表面高程存放目录 (可选)"),
     dem_dir: Optional[str] = typer.Option(None, "--dem-dir", help="同名 DEM 裸地高程存放目录 (可选)"),
     las_dir: Optional[str] = typer.Option(None, "--las-dir", help="同名激光点云 LAS/LAZ 存放目录 (可选)"),
+    check_invasion: bool = typer.Option(False, "--check-invasion/--no-invasion", help="是否联动执行互花米草外来入侵种大尺度斑块分割"),
+    invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="互花米草分割专用权重路径 (.pt)"),
+    invasion_tile_size: int = typer.Option(2048, "--invasion-tile-size", help="互花米草分割切片尺寸 (默认 2048)"),
     glob: str = typer.Option("*.tif", "--glob", help="匹配文件通配符 (默认 *.tif)"),
     generate_report: bool = typer.Option(True, "--generate-report/--no-report", help="是否自动生成实践总结报告"),
     export_format: str = typer.Option("shp", "--export-format", "-f", help="导出矢量格式 (shp / geojson / csv)"),
@@ -131,6 +134,9 @@ def batch(
             dsm_dir=dsm_dir,
             dem_dir=dem_dir,
             las_dir=las_dir,
+            check_invasion=check_invasion,
+            invasion_weights=invasion_weights,
+            invasion_tile_size=invasion_tile_size,
             file_glob=glob,
             export_format=export_format,
             generate_report=generate_report,
@@ -139,10 +145,13 @@ def batch(
 
         total_area = sum(s.coverage_area_hm2 or 0.0 for s in summaries)
         total_trees = sum(s.tree_count for s in summaries)
+        total_inv_area = sum(s.invasion_total_area_hm2 for s in summaries)
 
         console.print(f"\n[bold green]✅ 批量流水线执行完成！共处理 {len(summaries)} 景影像，累计覆盖面积: {total_area:.2f} hm²[/bold green]")
         if total_area >= 500.0:
             console.print("[bold yellow]🎉 恭喜！累计实践验证面积已突破 500 公顷考核指标！[/bold yellow]")
+        if check_invasion:
+            console.print(f"🌿 累计识别互花米草入侵总面积: [bold red]{total_inv_area:.4f} hm²[/bold red]")
         if generate_report:
             console.print(f"📄 实践应用报告已落盘: [cyan]{output}/红树林识别模型实践应用与数据处理报告.md[/cyan]")
 
@@ -150,6 +159,96 @@ def batch(
         log.exception("执行批量处理流水线失败: {}", e)
         console.print(f"[bold red]❌ 批量运行失败: {e}[/bold red]")
         sys.exit(1)
+
+
+@app.command(name="assess", help="单景正射遥感综合生态核查 (单木感知 + 株高反演 + 入侵种识别一体化)")
+def assess(
+    image: str = typer.Argument(..., help="待评估正射遥感影像路径 (.tif)"),
+    output: str = typer.Option("outputs/assessment", "--output", "-o", help="综合成果输出目录"),
+    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="单木识别专用权重 (.pt)"),
+    invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="互花米草分割专用权重 (.pt)"),
+    chm: Optional[str] = typer.Option(None, "--chm", help="CHM 冠层高度模型栅格路径"),
+    dsm: Optional[str] = typer.Option(None, "--dsm", help="DSM 表面高程栅格路径"),
+    dem: Optional[str] = typer.Option(None, "--dem", help="DEM 裸地高程栅格路径"),
+    las: Optional[str] = typer.Option(None, "--las", help="激光点云 LAS/LAZ 路径"),
+    tile_size: int = typer.Option(1024, "--tile-size", help="单木检测切片尺寸"),
+    invasion_tile_size: int = typer.Option(2048, "--invasion-tile-size", help="入侵种分割切片尺寸"),
+    export_format: str = typer.Option("shp", "--export-format", "-f", help="导出矢量格式 (shp / geojson)"),
+    config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
+    log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+):
+    run_id = setup_logger(log_level=log_level)
+    cfg = load_config(config_file)
+
+    from .pipeline.infer import run_single_inference
+    from .invasion.segmenter import SpartinaSegmenter
+    from .report.renderer import EcologicalReportRenderer
+
+    try:
+        # 1. 运行单木识别与株高反演
+        summary = run_single_inference(
+            image_path=image,
+            output_dir=output,
+            config=cfg,
+            weights_path=weights,
+            tile_size=tile_size,
+            chm_path=chm,
+            dsm_path=dsm,
+            dem_path=dem,
+            las_path=las,
+            export_format=export_format,
+            run_id=run_id,
+        )
+
+        # 2. 运行互花米草斑块分割
+        inv_w = invasion_weights or cfg.invasion.weights
+        segmenter = SpartinaSegmenter(
+            weights_path=inv_w,
+            tile_size=invasion_tile_size or cfg.invasion.tile_size,
+            min_patch_area_m2=cfg.invasion.min_patch_area_m2,
+            conf_threshold=cfg.invasion.conf_threshold,
+        )
+        patches = segmenter.segment_image(
+            image_path=image,
+            output_dir=output,
+            export_format=export_format,
+        )
+
+        summary.invasion_patch_count = len(patches)
+        summary.invasion_total_area_hm2 = sum(p.area_hm2 for p in patches)
+        if summary.coverage_area_hm2 and summary.coverage_area_hm2 > 0:
+            summary.invasion_ratio_percent = round(
+                (summary.invasion_total_area_hm2 / summary.coverage_area_hm2) * 100.0, 2
+            )
+
+        # 3. 输出单景生态评估卡片与报告
+        rep_file = Path(output) / f"{Path(image).stem}_ecological_assessment.md"
+        EcologicalReportRenderer.render_markdown_report(
+            summaries=[summary],
+            report_file=rep_file,
+            total_elapsed_seconds=summary.elapsed_seconds,
+            title=f"样区生态健康与营造林综合评估报告 - {Path(image).stem}",
+        )
+
+        console.print(f"\n[bold green]✅ 单景综合生态核查完成！[/bold green]")
+        table = Table(title="样区综合生态体检报告")
+        table.add_column("核查维度", style="cyan")
+        table.add_column("解译指标", style="magenta")
+        table.add_column("评估结果", style="green")
+
+        table.add_row("正射影像规格", f"{summary.width_px}x{summary.height_px} px", f"GSD: {summary.gsd_m:.3f}m | 覆盖: {summary.coverage_area_hm2:.2f}hm²")
+        table.add_row("红树林单木感知", f"{summary.tree_count:,} 株", f"密度: {summary.tree_density_per_hm2 or '-'} 株/hm²")
+        h_str = f"{summary.tree_height_summary.get('avg_height_m', '-')}m" if summary.tree_height_summary else "未反演"
+        table.add_row("营造林物理株高", h_str, "多源高程空间对齐")
+        table.add_row("互花米草入侵种", f"{len(patches)} 个斑块", f"总面积: {summary.invasion_total_area_hm2:.4f} hm² ({summary.invasion_ratio_percent:.2f}%)")
+        console.print(table)
+        console.print(f"📄 综合评估报告已生成: [cyan]{rep_file}[/cyan]")
+
+    except Exception as e:
+        log.exception("综合生态核查失败: {}", e)
+        console.print(f"[bold red]❌ 评估失败: {e}[/bold red]")
+        sys.exit(1)
+
 
 
 @app.command(name="invasion", help="互花米草 (外来入侵种) 连片面状斑块自动识别与面积量化")
