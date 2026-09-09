@@ -31,7 +31,7 @@ class HeightConfig(BaseModel):
 
 
 class InvasionConfig(BaseModel):
-    weights: Optional[str] = ".4estDS/models/yolo26l-seg.pt"
+    weights: Optional[str] = ".4estDS/models/m08-spartina-yolo26l-seg.pt"
     tile_size: int = 2048
     overlap_rate: float = 0.15
     min_patch_area_m2: float = 10.0

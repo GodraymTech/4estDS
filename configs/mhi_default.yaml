@@ -28,7 +28,7 @@ height:
 
 # 互花米草（外来入侵种）连片面状分割配置
 invasion:
-  weights: ".4estDS/models/yolo26l-seg.pt" # 官方预训练或微调权重路径
+  weights: ".4estDS/models/m08-spartina-yolo26l-seg.pt" # 互花米草专用微调 SOTA 分割权重
   tile_size: 2048            # 大尺度切片尺寸 (保留宏观边界上下文)
   overlap_rate: 0.15
   min_patch_area_m2: 10.0    # 滤除小于该面积的零星噪点斑块 (平方米)
