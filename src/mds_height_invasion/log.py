@@ -80,7 +80,7 @@ def setup_logger(
         retention=retention,
         compression="zip",
         encoding="utf-8",
-        enqueue=True,
+        enqueue=False,
         backtrace=True,
         diagnose=True,
     )

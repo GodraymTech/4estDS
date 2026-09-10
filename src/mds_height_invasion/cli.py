@@ -2,7 +2,7 @@
 
 系统化支撑：
 1. infer: 单木识别与多源高程 (CHM / DSM-DEM / 点云 LAS) 树高融合反演；
-2. batch: 500公顷规模化大图批量批处理与实践应用报告自动生成；
+2. batch: 海量遥感大图高通量批处理与综合解译报告生成；
 3. invasion: 互花米草等外来入侵种连片面状斑块自动分割与面积统计；
 4. info: 环境软硬件自检与算力状态巡检.
 """
@@ -104,10 +104,10 @@ def infer(
         sys.exit(1)
 
 
-@app.command(name="batch", help="500公顷规模化大图批处理与应用实践报告生成")
+@app.command(name="batch", help="海量遥感大图高通量批处理与综合解译报告生成")
 def batch(
     input_dir: str = typer.Argument(..., help="存放正射遥感影像的目录路径"),
-    output: str = typer.Option("outputs/batch_500ha", "--output", "-o", help="批量成果输出总目录"),
+    output: str = typer.Option("outputs/batch_run", "--output", "-o", help="批量成果输出总目录"),
     chm_dir: Optional[str] = typer.Option(None, "--chm-dir", help="同名 CHM 高程栅格存放目录 (可选)"),
     dsm_dir: Optional[str] = typer.Option(None, "--dsm-dir", help="同名 DSM 表面高程存放目录 (可选)"),
     dem_dir: Optional[str] = typer.Option(None, "--dem-dir", help="同名 DEM 裸地高程存放目录 (可选)"),
@@ -148,12 +148,12 @@ def batch(
         total_inv_area = sum(s.invasion_total_area_hm2 for s in summaries)
 
         console.print(f"\n[bold green]✅ 批量流水线执行完成！共处理 {len(summaries)} 景影像，累计覆盖面积: {total_area:.2f} hm²[/bold green]")
-        if total_area >= 500.0:
-            console.print("[bold yellow]🎉 恭喜！累计实践验证面积已突破 500 公顷考核指标！[/bold yellow]")
+        console.print(f"🌲 累计监测红树单木总株数: [bold cyan]{total_trees:,} 株[/bold cyan]")
         if check_invasion:
             console.print(f"🌿 累计识别互花米草入侵总面积: [bold red]{total_inv_area:.4f} hm²[/bold red]")
         if generate_report:
-            console.print(f"📄 实践应用报告已落盘: [cyan]{output}/红树林识别模型实践应用与数据处理报告.md[/cyan]")
+            console.print(f"📄 综合数据解译报告已生成: [cyan]{output}/红树林综合生长监测与入侵识别数据处理报告.md[/cyan]")
+
 
     except Exception as e:
         log.exception("执行批量处理流水线失败: {}", e)

@@ -34,7 +34,7 @@ invasion:
   min_patch_area_m2: 10.0    # 滤除小于该面积的零星噪点斑块 (平方米)
   conf_threshold: 0.30
 
-# 500 公顷批量流水线配置
+# 批量高通量遥感数据流水线配置
 batch:
   output_dir: "outputs"
   generate_report: true

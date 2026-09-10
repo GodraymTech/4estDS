@@ -98,8 +98,9 @@ def test_gis_export():
                 crown_width_m=2.1,
                 crown_height_m=2.3,
                 crown_area_m2=4.8,
-                properties={"height_m": 3.4, "growth_stage": "近熟林/成熟林 (>2.5m)"},
+                properties={"height_m": 3.4},
             )
+
         ]
 
         csv_file = export_tree_observations(obs, tmp_p / "test_trees.csv", export_format="csv")

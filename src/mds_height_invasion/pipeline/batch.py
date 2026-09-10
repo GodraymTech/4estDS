@@ -75,7 +75,7 @@ def run_batch_inference(
     if not images:
         images = sorted(list(in_dir.glob("*.tiff")))
 
-    log.info("========== [批量任务启动] 500公顷规模化遥感解译流水线 ==========")
+    log.info("========== [批量任务启动] 大规模遥感数据自动化解译流水线 ==========")
     log.info(
         "扫描目录: '{}' 匹配通配符: '{}' 检索到正射影像数: {} 入侵联动: {}",
         in_dir, file_glob, len(images), "启用" if check_invasion else "未启用"
@@ -179,15 +179,16 @@ def run_batch_inference(
         pd.DataFrame(csv_rows).to_csv(csv_path, index=False, encoding="utf-8-sig")
         log.info("批量统计汇总表导出成功: '{}'", csv_path)
 
-    # 导出实践应用综合总结报告 (Markdown)
+    # 导出综合数据解译报告 (Markdown)
     if generate_report and summaries:
-        report_path = out_dir / "红树林识别模型实践应用与数据处理报告.md"
+        report_path = out_dir / "红树林综合生长监测与入侵识别数据处理报告.md"
         EcologicalReportRenderer.render_markdown_report(
             summaries=summaries,
             report_file=report_path,
             total_elapsed_seconds=elapsed_all,
-            title="红树林识别模型实践应用与数据处理报告 (500公顷规模化解译)",
+            title="红树林综合生长监测与入侵识别数据处理报告",
         )
-        log.info("实践应用总结报告导出成功: '{}'", report_path)
+        log.info("数据解译报告导出成功: '{}'", report_path)
+
 
     return summaries

@@ -170,18 +170,10 @@ class TreeHeightEstimator:
             metrics = self.sample_tree_height(box_geo)
             if metrics:
                 obs.height_metrics = metrics
-                # 业务分级：营造林生长阶段判定
-                h = metrics.h_max
-                if h < 1.0:
-                    stage = "幼龄林/幼苗期 (<1.0m)"
-                elif h < 2.5:
-                    stage = "中幼林期 (1.0~2.5m)"
-                else:
-                    stage = "近熟林/成熟林 (>2.5m)"
                 obs.properties["height_m"] = metrics.h_max
-                obs.properties["growth_stage"] = stage
                 obs.properties["height_source"] = metrics.source
                 annotated_count += 1
+
 
         log.info("营造林株高反演完毕: 成功挂载树高属性植株数={}/{}", annotated_count, len(observations))
         return observations

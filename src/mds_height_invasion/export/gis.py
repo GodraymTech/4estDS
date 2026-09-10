@@ -38,9 +38,9 @@ def export_tree_observations(
             "crown_h_m": round(obs.crown_height_m, 2) if obs.crown_height_m else None,
             "crown_area": round(obs.crown_area_m2, 2) if obs.crown_area_m2 else None,
             "height_m": obs.properties.get("height_m"),
-            "growth_stg": obs.properties.get("growth_stage", "未评定"),
             "h_source": obs.properties.get("height_source", "none"),
         }
+
         records.append(props)
 
         # 优先使用树冠多边形，否则使用中心点 Point
