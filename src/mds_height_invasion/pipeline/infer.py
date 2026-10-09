@@ -1,6 +1,6 @@
-"""单景影像单木识别与多源株高融合主流水线 (run_single_inference).
+"""单景影像单木识别与冠幅形态量化主流水线 (run_single_inference).
 
-支持独立正射影像、或联动 CHM/DSM/DEM/LAS 执行端到端一体化解译与矢量落盘.
+支持正射遥感大图的高通量单木感知、跨切片接边去重、冠幅特征量化与 GIS 矢量落盘.
 """
 from __future__ import annotations
 
@@ -16,10 +16,10 @@ from shapely.geometry import box as shapely_box
 
 from ..config import MhiAppConfig
 from ..contracts import DetectionBox, RunSummary, TreeObservation
+from ..core.crown import TreeCrownEstimator
 from ..core.detector import TreeDetector
 from ..core.tiler import SlidingWindowTiler, apply_nms
 from ..export.gis import export_tree_observations
-from ..height.estimator import TreeHeightEstimator
 from ..log import get_logger
 from ..utils.raster_io import read_raster_metadata
 
@@ -36,18 +36,12 @@ def run_single_inference(
     iou_threshold: Optional[float] = None,
     tile_size: Optional[int] = None,
     overlap_rate: Optional[float] = None,
-    # 多源高程输入参数
-    chm_path: Optional[str | Path] = None,
-    dsm_path: Optional[str | Path] = None,
-    dem_path: Optional[str | Path] = None,
-    las_path: Optional[str | Path] = None,
-    las_grid_size: Optional[float] = None,
     # 成果导出格式
     export_format: str = "shp",
     draw_preview: bool = True,
     run_id: Optional[str] = None,
 ) -> RunSummary:
-    """端到端执行单景正射影像的单木识别与树高解译."""
+    """端到端执行单景正射影像的单木识别与冠幅量化."""
     t_start = time.time()
     img_file = Path(image_path)
     out_dir = Path(output_dir)
@@ -125,69 +119,42 @@ def run_single_inference(
     # 5. 构造成单木观测实体 (TreeObservation)
     observations: List[TreeObservation] = []
     species_counter: Dict[str, int] = {}
+    crown_estimator = TreeCrownEstimator(
+        transform=transform,
+        crs=meta.crs,
+        gsd_x_m=meta.gsd_x_m,
+        gsd_y_m=meta.gsd_y_m,
+        total_survey_area_m2=coverage_hm2 * 10000.0 if coverage_hm2 else None,
+    )
 
     for idx, b in enumerate(merged_boxes):
         tree_id = f"T_{idx+1:06d}"
         species_counter[b.class_name] = species_counter.get(b.class_name, 0) + 1
+        obs = crown_estimator.estimate_observation(b, tree_id=tree_id, use_ellipse_approx=False)
+        observations.append(obs)
 
-        # 换算地理坐标
-        geo_x0, geo_y0 = xy(transform, b.ymin, b.xmin)
-        geo_x1, geo_y1 = xy(transform, b.ymax, b.xmax)
-        min_x, max_x = min(geo_x0, geo_x1), max(geo_x0, geo_x1)
-        min_y, max_y = min(geo_y0, geo_y1), max(geo_y0, geo_y1)
-        
-        c_x = (min_x + max_x) / 2.0
-        c_y = (min_y + max_y) / 2.0
-        crown_geom = shapely_box(min_x, min_y, max_x, max_y)
-
-        # 估算冠幅地理物理长宽 (m)
-        width_m = (b.xmax - b.xmin) * meta.gsd_x_m
-        height_m = (b.ymax - b.ymin) * meta.gsd_y_m
-        crown_area_m2 = width_m * height_m
-
-
-        observations.append(
-            TreeObservation(
-                tree_id=tree_id,
-                class_name=b.class_name,
-                confidence=b.confidence,
-                box_px=(b.xmin, b.ymin, b.xmax, b.ymax),
-                center_geo=(c_x, c_y),
-                crown_geom_geo=crown_geom,
-                crown_area_m2=crown_area_m2,
-                crown_width_m=width_m,
-                crown_height_m=height_m,
-            )
+    # 6. 单木冠幅与林冠覆盖度量化分析
+    crown_areas = [
+        obs.crown_area_m2
+        for obs in observations
+        if obs.crown_area_m2 is not None and obs.crown_area_m2 > 0.0
+    ]
+    crown_summary: Dict[str, float] = {}
+    if crown_areas:
+        canopy_metrics = crown_estimator.compute_canopy_metrics(observations)
+        crown_summary = {
+            "avg_crown_area_m2": canopy_metrics["avg_crown_area_m2"],
+            "max_crown_area_m2": round(float(np.max(crown_areas)), 2),
+            "min_crown_area_m2": round(float(np.min(crown_areas)), 2),
+            "total_crown_area_m2": canopy_metrics["total_crown_area_m2"],
+            "canopy_cover_percent": canopy_metrics["canopy_cover_pct"],
+        }
+        log.info(
+            "林木冠幅统计汇总: 平均冠幅={:.2f}m² 总冠幅面积={:.2f}m² 林冠覆盖率={:.2f}%",
+            crown_summary["avg_crown_area_m2"],
+            crown_summary["total_crown_area_m2"],
+            crown_summary["canopy_cover_percent"],
         )
-
-    # 6. 多源高程驱动的营造林株高反演 (若提供了对应数据)
-    height_estimator = TreeHeightEstimator.from_inputs(
-        chm_path=chm_path,
-        dsm_path=dsm_path,
-        dem_path=dem_path,
-        las_path=las_path,
-        las_grid_size=las_grid_size or config.height.las_grid_size,
-        min_valid_height=config.height.min_valid_height,
-        max_valid_height=config.height.max_valid_height,
-    )
-
-    height_summary: Dict[str, float] = {}
-    if height_estimator is not None:
-        observations = height_estimator.annotate_observations(observations, transform)
-        valid_heights = [
-            obs.height_metrics.h_max
-            for obs in observations
-            if obs.height_metrics and obs.height_metrics.h_max > 0.0
-        ]
-        if valid_heights:
-            height_summary = {
-                "avg_height_m": round(float(np.mean(valid_heights)), 2),
-                "max_height_m": round(float(np.max(valid_heights)), 2),
-                "min_height_m": round(float(np.min(valid_heights)), 2),
-                "p95_height_m": round(float(np.percentile(valid_heights, 95)), 2),
-            }
-            log.info("营造林株高统计汇总: 均高={:.2f}m 最大高={:.2f}m P95={:.2f}m", 
-                     height_summary["avg_height_m"], height_summary["max_height_m"], height_summary["p95_height_m"])
 
     # 7. 导出空间矢量与报表文件
     stem_name = img_file.stem
@@ -218,10 +185,10 @@ def run_single_inference(
         tree_count=len(observations),
         tree_species_distribution=species_counter,
         tree_density_per_hm2=density,
-        tree_height_summary=height_summary,
+        tree_crown_summary=crown_summary,
         vector_paths={"vector": str(saved_vec), "csv": str(csv_path)},
         elapsed_seconds=elapsed,
     )
 
-    log.info("========== [任务完成] 单木识别与株高反演耗时: {:.2f}s ==========", elapsed)
+    log.info("========== [任务完成] 单木识别与冠幅量化耗时: {:.2f}s ==========", elapsed)
     return summary

@@ -46,16 +46,16 @@ class KMLExporter:
             pm_name.text = obs.tree_id
 
             desc = ET.SubElement(pm, "description")
-            h_str = f"{obs.height_metrics.h_max:.2f}m" if obs.height_metrics else "N/A"
             w_str = f"{obs.crown_width_m:.2f}m" if obs.crown_width_m else "N/A"
+            l_str = f"{obs.crown_length_m:.2f}m" if obs.crown_length_m else "N/A"
             area_str = f"{obs.crown_area_m2:.2f}m²" if obs.crown_area_m2 else "N/A"
 
             desc_text = (
                 f"ID: {obs.tree_id}\n"
                 f"Species: {obs.class_name}\n"
                 f"Confidence: {obs.confidence:.2f}\n"
-                f"Height: {h_str}\n"
                 f"Crown Width: {w_str}\n"
+                f"Crown Length: {l_str}\n"
                 f"Crown Area: {area_str}\n"
             )
             desc.text = desc_text

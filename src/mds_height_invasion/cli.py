@@ -1,10 +1,11 @@
 """mds-HI 核心命令行交互体系 (mhi-cli).
 
 系统化支撑：
-1. infer: 单木识别与多源高程 (CHM / DSM-DEM / 点云 LAS) 树高融合反演；
+1. infer: 单木高精度识别、冠幅形态与林冠覆盖度量化；
 2. batch: 海量遥感大图高通量批处理与综合解译报告生成；
 3. invasion: 互花米草等外来入侵种连片面状斑块自动分割与面积统计；
-4. info: 环境软硬件自检与算力状态巡检.
+4. assess: 单景遥感综合生态体检 (单木 + 冠幅 + 互花米草)；
+5. info: 环境软硬件自检与算力状态巡检.
 """
 from __future__ import annotations
 
@@ -39,7 +40,7 @@ console = Console()
 log = get_logger("cli")
 
 
-@app.command(name="infer", help="单景影像红树林单木识别与多源株高融合反演")
+@app.command(name="infer", help="单景影像红树林单木高精度识别与冠幅形态量化")
 def infer(
     image: str = typer.Argument(..., help="待解译的正射遥感影像路径 (GeoTIFF 格式)"),
     output: str = typer.Option("outputs/infer", "--output", "-o", help="成果文件输出目录"),
@@ -48,12 +49,6 @@ def infer(
     iou: Optional[float] = typer.Option(None, "--iou", help="跨切片 NMS IoU 阈值 (默认 0.60)"),
     tile_size: Optional[int] = typer.Option(None, "--tile-size", "-s", help="大图切片尺寸 (默认 1024)"),
     overlap: Optional[float] = typer.Option(None, "--overlap", "-r", help="切片重叠率 (默认 0.20)"),
-    # 多源高程反演参数
-    chm: Optional[str] = typer.Option(None, "--chm", help="CHM 冠层高度模型栅格路径 (.tif)"),
-    dsm: Optional[str] = typer.Option(None, "--dsm", help="DSM 表面高程栅格，与 --dem 配合差分求算树高"),
-    dem: Optional[str] = typer.Option(None, "--dem", help="DEM 裸地高程栅格，与 --dsm 配合差分求算树高"),
-    las: Optional[str] = typer.Option(None, "--las", help="激光雷达三维点云数据路径 (.las / .laz)"),
-    las_grid_size: Optional[float] = typer.Option(0.05, "--las-grid-size", help="点云网格化分辨率 (单位: 米，默认 0.05m)"),
     # 输出格式
     export_format: str = typer.Option("shp", "--export-format", "-f", help="矢量导出格式: shp / geojson / csv"),
     config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
@@ -73,16 +68,11 @@ def infer(
             iou_threshold=iou,
             tile_size=tile_size,
             overlap_rate=overlap,
-            chm_path=chm,
-            dsm_path=dsm,
-            dem_path=dem,
-            las_path=las,
-            las_grid_size=las_grid_size,
             export_format=export_format,
             run_id=run_id,
         )
 
-        console.print("\n[bold green]✅ 单木识别与株高反演成功完成！[/bold green]")
+        console.print("\n[bold green]✅ 单木识别与冠幅量化成功完成！[/bold green]")
         table = Table(title=f"解译成果摘要 (作业ID: {summary.run_id})")
         table.add_column("统计指标", style="cyan")
         table.add_column("数值", style="magenta")
@@ -90,9 +80,9 @@ def infer(
         table.add_row("覆盖物理面积", f"{summary.coverage_area_hm2 or 0:.3f} hm²")
         table.add_row("检出植株总数", f"{summary.tree_count:,} 株")
         table.add_row("平均种植密度", f"{summary.tree_density_per_hm2 or 0:.1f} 株/hm²")
-        if summary.tree_height_summary:
-            table.add_row("平均冠层高度", f"{summary.tree_height_summary.get('avg_height_m', '-')} m")
-            table.add_row("P95 代表株高", f"{summary.tree_height_summary.get('p95_height_m', '-')} m")
+        if summary.tree_crown_summary:
+            table.add_row("平均冠幅面积", f"{summary.tree_crown_summary.get('avg_crown_area_m2', '-')} m²")
+            table.add_row("林冠覆盖率", f"{summary.tree_crown_summary.get('canopy_cover_percent', '-')} %")
         table.add_row("成果矢量路径", summary.vector_paths.get("vector", "-"))
         table.add_row("属性表路径", summary.vector_paths.get("csv", "-"))
         table.add_row("全流程处理耗时", f"{summary.elapsed_seconds:.2f} 秒")
@@ -108,10 +98,6 @@ def infer(
 def batch(
     input_dir: str = typer.Argument(..., help="存放正射遥感影像的目录路径"),
     output: str = typer.Option("outputs/batch_run", "--output", "-o", help="批量成果输出总目录"),
-    chm_dir: Optional[str] = typer.Option(None, "--chm-dir", help="同名 CHM 高程栅格存放目录 (可选)"),
-    dsm_dir: Optional[str] = typer.Option(None, "--dsm-dir", help="同名 DSM 表面高程存放目录 (可选)"),
-    dem_dir: Optional[str] = typer.Option(None, "--dem-dir", help="同名 DEM 裸地高程存放目录 (可选)"),
-    las_dir: Optional[str] = typer.Option(None, "--las-dir", help="同名激光点云 LAS/LAZ 存放目录 (可选)"),
     check_invasion: bool = typer.Option(False, "--check-invasion/--no-invasion", help="是否联动执行互花米草外来入侵种大尺度斑块分割"),
     invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="互花米草分割专用权重路径 (.pt)"),
     invasion_tile_size: int = typer.Option(2048, "--invasion-tile-size", help="互花米草分割切片尺寸 (默认 2048)"),
@@ -130,10 +116,6 @@ def batch(
             input_dir=input_dir,
             output_dir=output,
             config=cfg,
-            chm_dir=chm_dir,
-            dsm_dir=dsm_dir,
-            dem_dir=dem_dir,
-            las_dir=las_dir,
             check_invasion=check_invasion,
             invasion_weights=invasion_weights,
             invasion_tile_size=invasion_tile_size,
@@ -161,16 +143,12 @@ def batch(
         sys.exit(1)
 
 
-@app.command(name="assess", help="单景正射遥感综合生态核查 (单木感知 + 株高反演 + 入侵种识别一体化)")
+@app.command(name="assess", help="单景正射遥感综合生态核查 (单木感知 + 冠幅量化 + 入侵种识别一体化)")
 def assess(
     image: str = typer.Argument(..., help="待评估正射遥感影像路径 (.tif)"),
     output: str = typer.Option("outputs/assessment", "--output", "-o", help="综合成果输出目录"),
     weights: Optional[str] = typer.Option(None, "--weights", "-w", help="单木识别专用权重 (.pt)"),
     invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="互花米草分割专用权重 (.pt)"),
-    chm: Optional[str] = typer.Option(None, "--chm", help="CHM 冠层高度模型栅格路径"),
-    dsm: Optional[str] = typer.Option(None, "--dsm", help="DSM 表面高程栅格路径"),
-    dem: Optional[str] = typer.Option(None, "--dem", help="DEM 裸地高程栅格路径"),
-    las: Optional[str] = typer.Option(None, "--las", help="激光点云 LAS/LAZ 路径"),
     tile_size: int = typer.Option(1024, "--tile-size", help="单木检测切片尺寸"),
     invasion_tile_size: int = typer.Option(2048, "--invasion-tile-size", help="入侵种分割切片尺寸"),
     export_format: str = typer.Option("shp", "--export-format", "-f", help="导出矢量格式 (shp / geojson)"),
@@ -185,17 +163,13 @@ def assess(
     from .report.renderer import EcologicalReportRenderer
 
     try:
-        # 1. 运行单木识别与株高反演
+        # 1. 运行单木识别与冠幅量化
         summary = run_single_inference(
             image_path=image,
             output_dir=output,
             config=cfg,
             weights_path=weights,
             tile_size=tile_size,
-            chm_path=chm,
-            dsm_path=dsm,
-            dem_path=dem,
-            las_path=las,
             export_format=export_format,
             run_id=run_id,
         )
@@ -238,8 +212,10 @@ def assess(
 
         table.add_row("正射影像规格", f"{summary.width_px}x{summary.height_px} px", f"GSD: {summary.gsd_m:.3f}m | 覆盖: {summary.coverage_area_hm2:.2f}hm²")
         table.add_row("红树林单木感知", f"{summary.tree_count:,} 株", f"密度: {summary.tree_density_per_hm2 or '-'} 株/hm²")
-        h_str = f"{summary.tree_height_summary.get('avg_height_m', '-')}m" if summary.tree_height_summary else "未反演"
-        table.add_row("营造林物理株高", h_str, "多源高程空间对齐")
+        crown_val = summary.tree_crown_summary.get('avg_crown_area_m2', '-')
+        cover_val = summary.tree_crown_summary.get('canopy_cover_percent', '-')
+        crown_str = f"均冠: {crown_val}m² | 覆盖: {cover_val}%" if summary.tree_crown_summary else "已量化"
+        table.add_row("冠幅与林冠覆盖", crown_str, "空间几何测算")
         table.add_row("互花米草入侵种", f"{len(patches)} 个斑块", f"总面积: {summary.invasion_total_area_hm2:.4f} hm² ({summary.invasion_ratio_percent:.2f}%)")
         console.print(table)
         console.print(f"📄 综合评估报告已生成: [cyan]{rep_file}[/cyan]")
@@ -312,12 +288,8 @@ def info():
     table.add_row("CUDA GPU 加速", f"可用: {torch.cuda.get_device_name(0)}" if torch.cuda.is_available() else "未启用 (使用 CPU)")
     table.add_row("Rasterio / GDAL", f"{rasterio.__version__} (GDAL {rasterio.__gdal_version__})")
     
-    try:
-        import laspy
-        las_status = f"可用 (v{laspy.__version__})"
-    except ImportError:
-        las_status = "未安装"
-    table.add_row("LiDAR 点云解析 (laspy)", las_status)
+    import shapely
+    table.add_row("Shapely 几何引擎", f"可用 (v{shapely.__version__})")
 
     console.print(table)
 

@@ -21,15 +21,6 @@ class DetectionConfig(BaseModel):
     device: Optional[str] = None
 
 
-class HeightConfig(BaseModel):
-    max_valid_height: float = 15.0
-    min_valid_height: float = 0.10
-    height_stat: str = "p95"
-    las_grid_size: float = 0.05
-    dem_default_value: float = 0.0
-    morphology_window: int = 15
-
-
 class InvasionConfig(BaseModel):
     weights: Optional[str] = ".4estDS/models/m08-spartina-yolo26l-seg.pt"
     tile_size: int = 2048
@@ -53,7 +44,6 @@ class SystemConfig(BaseModel):
 class MhiAppConfig(BaseModel):
     system: SystemConfig = Field(default_factory=SystemConfig)
     detection: DetectionConfig = Field(default_factory=DetectionConfig)
-    height: HeightConfig = Field(default_factory=HeightConfig)
     invasion: InvasionConfig = Field(default_factory=InvasionConfig)
     batch: BatchConfig = Field(default_factory=BatchConfig)
 

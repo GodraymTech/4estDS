@@ -1,6 +1,6 @@
 """GIS 成果导出算子 (Shapefile / GeoJSON / CSV).
 
-支持单木识别结果（含树种、坐标、冠幅、株高）与互花米草斑块图层导出.
+支持单木识别结果（含树种、坐标、冠幅形态）与互花米草斑块图层导出.
 """
 from __future__ import annotations
 
@@ -35,10 +35,8 @@ def export_tree_observations(
             "species": obs.class_name,
             "confidence": round(obs.confidence, 3),
             "crown_w_m": round(obs.crown_width_m, 2) if obs.crown_width_m else None,
-            "crown_h_m": round(obs.crown_height_m, 2) if obs.crown_height_m else None,
+            "crown_l_m": round(obs.crown_length_m, 2) if obs.crown_length_m else None,
             "crown_area": round(obs.crown_area_m2, 2) if obs.crown_area_m2 else None,
-            "height_m": obs.properties.get("height_m"),
-            "h_source": obs.properties.get("height_source", "none"),
         }
 
         records.append(props)

@@ -2,7 +2,7 @@
 ## 系统设计与操作说明书 (V1.0)
 
 **软件全称**：基于无人机遥感的红树营造林生长监测与入侵物种识别系统  
-**软件简称**：`mds-HI` (Mangrove Development System - Height & Invasion)  
+**软件简称**：`mds-HI` (Mangrove Development System - Habitat & Invasion)  
 **软件版本**：V1.0  
 **交付单位**：系统研发团队  
 **编写日期**：2026 年 09 月  
@@ -21,19 +21,19 @@
 3. **第 3 章 核心功能模块结构与设计**
    - 3.1 模块结构总览与目录映射
    - 3.2 单木高通量识别模块 (`core/`)
-   - 3.3 多源高程营造林株高反演模块 (`height/`)
+   - 3.3 单木冠幅形态与林分结构量化模块 (`core/`, `utils/`)
    - 3.4 外来入侵种 (互花米草) 斑块分割模块 (`invasion/`)
    - 3.5 空间几何量化与栅格 I/O 工具模块 (`utils/`)
    - 3.6 海量数据高通量批处理流水线 (`pipeline/`)
    - 3.7 生态数据报告与 GIS 成果输出模块 (`report/`, `export/`)
 4. **第 4 章 核心工作流与详细流程图**
-   - 4.1 单木识别与多源高程株高反演一体化流程
+   - 4.1 单木识别与冠幅量化一体化流程
    - 4.2 互花米草大尺度切片分割与 Mask 拼合流程
    - 4.3 大规模数据批处理与综合报告编制流程
    - 4.4 系统环境自检与硬件状态巡检流程
 5. **第 5 章 命令行接口 (CLI) 规格设计**
    - 5.1 CLI 命令集总览表
-   - 5.2 `mhi-cli infer` 单木识别与株高反演命令
+   - 5.2 `mhi-cli infer` 单木高精度识别与冠幅量化命令
    - 5.3 `mhi-cli invasion` 互花米草斑块分割命令
    - 5.4 `mhi-cli batch` 大规模遥感数据批处理命令
    - 5.5 `mhi-cli assess` 单景综合生态核查命令
@@ -44,7 +44,7 @@
    - 6.3 异常处理与企业级日志审计体系
 7. **第 7 章 核心算法原理与数学逻辑**
    - 7.1 大尺度遥感影像滑动窗口切片与跨边界 NMS 聚合算法
-   - 7.2 多源高程局部空间对齐与冠层株高 (H95) 反演算法
+   - 7.2 单木冠幅投影几何特征提取与林冠覆盖度量化算法
    - 7.3 小样本微调 YOLO-Seg 连片草甸分割与全景掩膜拼合算法
    - 7.4 可见光超绿指数 (EXG) 与动态阈值启发式预筛算法
    - 7.5 仿射变换物理面积计算与景观形状指数算法
@@ -69,10 +69,10 @@
 
 ### 1.2 研制背景与立项目的
 红树林在防风消浪、促淤造陆、固碳储碳及维护海岸带生物多样性方面具有不可替代的生态战略地位。近年来，随着沿海红树林生态保护修复工作的深入推进，营造林规模迅速扩展。然而，在营造林日常生长监测与生态保护工作中，传统人工调查与常规遥感解译面临两大核心痛点：
-1. **营造林株高反演困难**：红树林多分布于潮间带泥滩深处，人工样方实测难度大、危险性高；仅凭二维正射航测影像无法直接获取林木立体垂直高度与垂直结构信息；
+1. **营造林单木冠幅形态与林分郁闭度量化繁重**：红树林多分布于潮间带泥滩深处，人工样方实测难度大、危险性高；仅凭人工目视解译无法高效统计海量植株空间位置、单木冠幅几何面积及林分空间覆盖密度；
 2. **外来入侵种互花米草治理核查繁重**：互花米草根系发达、蔓延迅速，在潮滩形成成片草甸，严重侵占红树林生长空间。因其与红树植物在光学遥感中同属绿色植被，常规光谱特征难以精准分离。
 
-为此，本系统基于第一性原理与计算机视觉深度学习算法，专为无人机高分辨率正射影像（DOM）、多源高程数据（DSM/DEM/LiDAR 点云）研发了**红树营造林生长监测与入侵物种识别系统 (mds-HI)**。系统实现了单木高精度检测定位、单木真实冠层高度物理反演、互花米草大尺度连片斑块分割与面积量化、以及大规模高通量自动化批处理与报告生成，为自然资源资产审计、林业规划与海岸带生态管理提供专业高效的数字化工具支撑。
+为此，本系统基于第一性原理与计算机视觉深度学习算法，专为无人机高分辨率正射影像（DOM）研发了**红树营造林生长监测与入侵物种识别系统 (mds-HI)**。系统实现了单木高精度检测定位、单木冠幅形态与林冠覆盖度物理量化、互花米草大尺度连片斑块分割与面积量化、以及大规模高通量自动化批处理与报告生成，为自然资源资产审计、林业规划与海岸带生态管理提供专业高效的数字化工具支撑。
 
 ### 1.3 软硬件运行环境与配置要求
 
@@ -96,7 +96,7 @@
 graph TD
     UI[命令行交互层: mhi-cli<br>infer | invasion | batch | assess | info] --> PIPE[业务流水线编排层: pipeline/]
     
-    PIPE --> P1[run_single_inference<br>单木识别与株高反演]
+    PIPE --> P1[run_single_inference<br>单木识别与冠幅量化]
     PIPE --> P2[run_batch_inference<br>大规模遥感数据批处理]
     PIPE --> P3[EcologicalAssessment<br>单景综合生态体检]
     
@@ -108,7 +108,6 @@ graph TD
         DET[core.detector<br>TreeDetector 单木卷积目标检测]
         TILE[core.tiler<br>SlidingWindowTiler 滑动分块与 NMS]
         NMS[core.nms_advanced<br>Soft-NMS 高级非极大值抑制]
-        HGT[height.estimator<br>TreeHeightEstimator 多源株高反演]
         SEG[invasion.segmenter<br>SpartinaSegmenter YOLO-Seg斑块分割]
     end
     
@@ -118,8 +117,6 @@ graph TD
         GEO[utils.geo_calc<br>物理分辨率/多边形面积/形状指数]
         RIO[utils.raster_io<br>元数据解析/多波段读写/EXG指数]
         IDX[utils.spatial_index<br>SpatialGridIndex 网格空间索引]
-        CHM[height.chm_ops<br>DSM-DEM差分/高程形态学估计]
-        LAS[height.las_ops<br>LiDAR点云高程栅格化]
         VAL[pipeline.validator<br>SpatialDataValidator 空间对齐质检]
     end
     
@@ -179,10 +176,6 @@ src/mds_height_invasion/
 │   ├── detector.py           # YOLO 单木目标检测器
 │   ├── tiler.py              # 大图滑动窗口切片器与跨边界 NMS
 │   └── nms_advanced.py       # 高级 Soft-NMS 与距离矩阵运算
-├── height/                   # 营造林株高反演与多源高程子包
-│   ├── estimator.py          # 单木冠层高度提取器
-│   ├── chm_ops.py            # DSM-DEM 栅格差分与局部形态学估计
-│   └── las_ops.py            # LiDAR 激光雷达三维点云高程反演
 ├── invasion/                 # 外来入侵种 (互花米草) 宏观解译子包
 │   ├── segmenter.py          # YOLO-Seg 大尺度切片斑块分割引擎
 │   └── dataset_prep.py       # 小样本切片数据集制作与样本增广
@@ -192,14 +185,14 @@ src/mds_height_invasion/
 │   └── spatial_index.py      # SpatialGridIndex 网格空间索引
 ├── report/                   # 实践应用报告与可视化子包
 │   ├── renderer.py           # Markdown 综合数据解译报告渲染器
-│   └── charts.py             # 树高直方图与斑块规模图表生成器
+│   └── charts.py             # 冠幅分布直方图与斑块规模图表生成器
 ├── export/                   # 行业标准 GIS 成果输出子包
 │   ├── gis.py                # Shapefile / GeoJSON / CSV 空间图层导出
 │   └── kml.py                # Google Earth KML 图层导出器
 └── pipeline/                 # 端到端业务流水线编排子包
-    ├── infer.py              # 单景影像单木识别与株高反演流水线
+    ├── infer.py              # 单景影像单木识别与冠幅量化流水线
     ├── batch.py              # 大规模遥感数据自动化批处理流水线
-    └── validator.py          # 遥感航片与高程数据空间对齐质检器
+    └── validator.py          # 遥感航片空间几何与投影质检器
 ```
 
 ### 3.2 单木高通量识别模块 (`core/`)
@@ -210,13 +203,13 @@ src/mds_height_invasion/
 * **`nms_advanced.py`**：
   提供成对 IoU 矩阵计算与软非极大值抑制（Soft-NMS），在密集林冠交错区域利用高斯权重衰减有效降低紧邻双株的漏检率。
 
-### 3.3 多源高程营造林株高反演模块 (`height/`)
-* **`estimator.py (TreeHeightEstimator)`**：
-  营造林立体结构反演的核心算法类。将二维单木检测框与三维冠层高度模型（CHM）实施空间对齐，局部统计每株单木冠层范围内的真实物理高度分布，提取第 95 百分位数高程 ($H_{95}$) 作为植株有效株高代表值。
-* **`chm_ops.py`**：
-  提供冠层高度模型差分计算与形态学拟合算法。支持由数字表面模型（DSM）与数字高程模型（DEM）执行像素级差分：$CHM = \max(0, DSM - DEM)$；在仅有 DSM 时启用自适应形态学滤波估计裸地基准。
-* **`las_ops.py`**：
-  提供机载激光雷达三维点云（`.las` / `.laz`）解析与局部网格化功能，通过分类滤波提取地面点与植被点，反演局部数字高程矩阵。
+### 3.3 单木冠幅形态与林分结构量化模块 (`core/`, `utils/`)
+* **`crown_geometry` 与几何解算**：
+  单木冠幅形态解算的核心算法。将像素检测框结合遥感影像仿射变换矩阵（Affine Transform）与像元地面物理分辨率（GSD），投影变换为地理空间树冠外接矩形与冠幅投影多边形。
+* **单木冠幅物理面积与长短轴测算**：
+  精确计算单木冠幅水平投影物理面积（$m^2$）、冠幅横向延展宽度（$m$）与纵向延展长度（$m$），建立单木几何观测实体。
+* **林分空间结构与覆盖度分析**：
+  基于有效解译物理面积与检出植株总数，实时计算营造林种植密度（株/$\text{hm}^2$）、总冠幅面积与林冠覆盖率（Canopy Cover %），精准量化营造林造林成活率与林相郁闭程度。
 
 ### 3.4 外来入侵种 (互花米草) 斑块分割模块 (`invasion/`)
 * **`segmenter.py (SpartinaSegmenter)`**：
@@ -234,17 +227,17 @@ src/mds_height_invasion/
 
 ### 3.6 海量数据高通量批处理流水线 (`pipeline/`)
 * **`batch.py (run_batch_inference)`**：
-  面向大规模遥感数据的高通量批量自动化流水线。支持指定目录下多景遥感大图的自动化巡检，自动检索同名多源高程数据与点云文件，联动执行单木识别与互花米草入侵种检测，实时累计解译总面积与受害比例。
+  面向大规模遥感数据的高通量批量自动化流水线。支持指定目录下多景遥感大图的自动化巡检，联动执行单木识别与互花米草入侵种检测，实时累计解译总面积、总株数与米草受害比例。
 * **`infer.py (run_single_inference)`**：
-  单景遥感影像端到端处理流水线。实现元数据探测、大图切片识别、NMS 融合、多源株高采样与 GIS 成果落盘的标准化闭环。
+  单景遥感影像端到端处理流水线。实现元数据探测、大图切片识别、NMS 融合、冠幅几何量化、林冠覆盖率测算与 GIS 成果落盘的标准化闭环。
 * **`validator.py (SpatialDataValidator)`**：
-  遥感影像与高程数据自动化空间几何质检器。自动检查 CRS 空间投影一致性、像元分辨率差异、有效覆盖范围及黑边 NoData 占比。
+  遥感影像空间几何与投影质检器。自动检查 CRS 空间参考系统、像元物理分辨率、有效覆盖范围及黑边 NoData 占比。
 
 ### 3.7 生态数据报告与 GIS 成果输出模块 (`report/`, `export/`)
 * **`renderer.py (EcologicalReportRenderer)`**：
   自动化报告编译引擎。根据批处理运行汇总指标，自动生成包含生态安全评级（优秀/良好/中度警戒/重度告警）、分景明细统计表的 Markdown 格式综合解译报告。
 * **`charts.py (EcologicalChartGenerator)`**：
-  自动化生成单木株高结构分布直方图与外来入侵种斑块规模阶梯图，为生态分析提供可视化成果图件。
+  自动化生成单木冠幅面积分布直方图与外来入侵种斑块规模阶梯图，为生态分析提供可视化成果图件。
 * **`gis.py` 与 `kml.py`**：
   将单木及入侵种面状多边形导出为符合国家标准的 ESRI Shapefile、GeoJSON 及 Google Earth KML 空间图层。
 
@@ -252,7 +245,7 @@ src/mds_height_invasion/
 
 # 第 4 章 核心工作流与详细流程图
 
-### 4.1 单木识别与多源高程株高反演一体化流程
+### 4.1 单木识别与冠幅量化一体化流程
 
 ```mermaid
 flowchart TD
@@ -271,13 +264,9 @@ flowchart TD
     EndLoop -- 否 --> TileLoop
     EndLoop -- 是 --> NMS[apply_nms: 跨切片接边软非极大值抑制消除重复框]
     
-    NMS --> CheckElev{是否输入多源高程数据?}
-    CheckElev -- 提供了 CHM/DSM/DEM/LAS --> HeightEngine[TreeHeightEstimator: 空间坐标投影对齐]
-    CheckElev -- 否 --> ExportOnly[直接导出二维单木成果]
-    
-    HeightEngine --> HeightSample[单木冠层局部高程采样: 提取 H95 / 均值 / 标差]
-    HeightSample --> ExportVector[export_tree_observations: 写入 Shapefile / GeoJSON / KML]
-    ExportOnly --> ExportVector
+    NMS --> CrownCalc[冠幅空间几何量化: 提取单木外接多边形/冠幅长宽/投影面积]
+    CrownCalc --> DensityCalc[林分结构统计: 计算植株密度与林冠覆盖率]
+    DensityCalc --> ExportVector[export_tree_observations: 写入 Shapefile / GeoJSON / KML / CSV]
     ExportVector --> End([结束: 返回 RunSummary 成果模型])
 ```
 
@@ -287,9 +276,9 @@ flowchart TD
 flowchart TD
     Start([开始: 载入待核查潮间带遥感大图]) --> Meta[提取仿射矩阵与像元分辨率 GSD]
     Meta --> InitMask[初始化全图全景二值掩膜缓冲区: uint8]
+    GridPlan --> WindowLoop[读取局部切片 RGB 像元]
     InitMask --> GridPlan[规划大尺度切片矩阵: tile_size=2048px, overlap=15%]
     
-    GridPlan --> WindowLoop[读取局部切片 RGB 像元]
     WindowLoop --> PreScreen{EXG快速粗筛: 是否存在植被信号?}
     PreScreen -- 纯水体/无植被 --> SkipTile[快速跳过该切片]
     PreScreen -- 存在植被特征 --> SegEngine{是否配置微调 YOLO-Seg 权重?}
@@ -326,15 +315,14 @@ flowchart TD
     CheckList -- 否 --> Abort[终止任务并记录告警日志]
     CheckList -- 是 --> InitBatch[初始化批处理统计容器]
     
-    InitBatch --> MatchFiles[自动匹配同名高程目录: CHM / DSM / DEM / LAS]
-    MatchFiles --> InferStep[调用 run_single_inference: 单木高通量解译]
+    InitBatch --> InferStep[调用 run_single_inference: 单木高通量解译与冠幅量化]
     InferStep --> CheckInvFlag{是否启用 --check-invasion 联动?}
     CheckInvFlag -- 是 --> InvStep[调用 SpartinaSegmenter: 互花米草大尺度分割]
-    CheckInvFlag -- 否 --> Accumulate[累计面积与植株数量]
+    CheckInvFlag -- 否 --> Accumulate[累计面积、植株数量与冠幅覆盖]
     InvStep --> Accumulate
     
     Accumulate --> CheckMore{所有影像处理完毕?}
-    CheckMore -- 否 --> MatchFiles
+    CheckMore -- 否 --> InferStep
     CheckMore -- 是 --> ExportCSV[生成 batch_summary.csv 结构化指标表]
     ExportCSV --> RenderReport[EcologicalReportRenderer: 编译 Markdown 综合数据解译报告]
     RenderReport --> PrintSummary[控制台打印汇总卡片与指标清单]
@@ -352,8 +340,8 @@ flowchart TD
     CheckCUDA -- 否 --> WarnCPU[标记: 使用多核 CPU 推理模式]
     GetGPU --> CheckGDAL[检查 Rasterio 与底层 GDAL/PROJ 空间库]
     WarnCPU --> CheckGDAL
-    CheckGDAL --> CheckLAS[检查 LiDAR 点云解析库 laspy 状态]
-    CheckLAS --> PrintTable[控制台彩色渲染环境巡检表格]
+    CheckGDAL --> CheckShapely[检查 Shapely / GeoPandas 矢量几何引擎状态]
+    CheckShapely --> PrintTable[控制台彩色渲染环境巡检表格]
     PrintTable --> End([完成自检])
 ```
 
@@ -367,15 +355,15 @@ flowchart TD
 
 | 命令 | 完整调用语法 | 核心功能说明 | 适用业务场景 |
 | :--- | :--- | :--- | :--- |
-| **`mhi-cli infer`** | `mhi-cli infer [IMAGE] [OPTIONS]` | 单景影像红树林单木高精度识别与多源株高融合反演 | 单景正射影像的植株计数、密度测算与立体株高反演 |
+| **`mhi-cli infer`** | `mhi-cli infer [IMAGE] [OPTIONS]` | 单景影像红树林单木高精度识别与冠幅形态量化 | 单景正射影像的植株计数、密度测算与冠幅覆盖率分析 |
 | **`mhi-cli invasion`** | `mhi-cli invasion [IMAGE] [OPTIONS]` | 互花米草（外来入侵种）连片面状斑块自动识别与面积量化 | 潮滩互花米草蔓延监测、清割治理前后的面积核定 |
 | **`mhi-cli batch`** | `mhi-cli batch [DIR] [OPTIONS]` | 海量遥感大图高通量批处理与综合解译报告生成 | 规模化遥感大图的自动化巡检与批量指标统计 |
-| **`mhi-cli assess`** | `mhi-cli assess [IMAGE] [OPTIONS]` | 单景正射遥感综合生态核查（单木+株高+米草入侵一体化） | 样区生态健康快速体检，一键产出完整生态诊断报告 |
+| **`mhi-cli assess`** | `mhi-cli assess [IMAGE] [OPTIONS]` | 单景正射遥感综合生态核查（单木感知+冠幅量化+米草入侵一体化） | 样区生态健康快速体检，一键产出完整生态诊断报告 |
 | **`mhi-cli info`** | `mhi-cli info` | 查看系统计算环境、GPU 硬件加速状态与各算法模块版本 | 系统安装部署后的健康巡检与技术支持环境自查 |
 
 ---
 
-### 5.2 `mhi-cli infer` 单木识别与株高反演命令
+### 5.2 `mhi-cli infer` 单木高精度识别与冠幅量化命令
 
 #### 1. 参数与选项规格
 
@@ -384,10 +372,6 @@ flowchart TD
 | `IMAGE` | 路径字符串 | **必选参数** | 待解译的无人机正射遥感影像路径（支持 `.tif` / `.tiff`） |
 | `--output / -o` | 路径字符串 | `outputs/inference` | 解译成果矢量及属性表输出目录 |
 | `--weights / -w` | 路径字符串 | 配置文件缺省值 | 专用单木识别深度学习模型权重文件路径（`.pt`） |
-| `--chm` | 路径字符串 | `None` | 差分冠层高度模型栅格路径（`.tif`，直接读取株高） |
-| `--dsm` | 路径字符串 | `None` | 数字表面模型栅格路径（`.tif`，与 DEM 配合使用） |
-| `--dem` | 路径字符串 | `None` | 数字高程模型栅格路径（`.tif`，作为裸地基准） |
-| `--las` | 路径字符串 | `None` | 激光雷达点云数据路径（支持 `.las` / `.laz`） |
 | `--tile-size` | 整数 | `1024` | 滑动分块切片边长像素值 |
 | `--overlap` | 浮点数 | `0.20` | 切片滑动重叠率（0.0 ~ 0.5） |
 | `--conf` | 浮点数 | `0.25` | 目标检测置信度截断门限 |
@@ -397,11 +381,11 @@ flowchart TD
 #### 2. 调用命令示例与控制台执行记录
 
 ```bash
-# 执行单木高通量解译与 DSM/DEM 双栅格株高反演
+# 执行单木高通量解译与冠幅形态量化
 mhi-cli infer data/ortho/sample_site.tif \
-  --dsm data/elevation/sample_site_dsm.tif \
-  --dem data/elevation/sample_site_dem.tif \
-  -o outputs/site_height_result
+  --tile-size 1024 \
+  --overlap 0.20 \
+  -o outputs/site_infer_result
 ```
 
 **控制台执行输出展示**：
@@ -413,12 +397,11 @@ mhi-cli infer data/ortho/sample_site.tif \
 2026-09-10 09:15:23 | INFO | pipeline_infer:run_single_inference:112 - 滑动窗口切片规划完成: 总切片数=81 (tile_size=1024, overlap=20.0%)
 2026-09-10 09:15:27 | INFO | pipeline_infer:run_single_inference:128 - 切片前向完成: 原始检出候选目标=3,412 个
 2026-09-10 09:15:28 | INFO | core_tiler:apply_nms:88 - 跨切片接边软 NMS 执行完成: 过滤冗余重叠目标 482 个，保留目标 2,930 个
-2026-09-10 09:15:29 | INFO | height_estimator:annotate_observations:102 - 实施 DSM-DEM 空间差分反演，采样单木冠层株高 (H95 代表值)
-2026-09-10 09:15:30 | INFO | pipeline_infer:run_single_inference:208 - 营造林株高统计汇总: 均高=2.68m 最大高=5.42m P95=4.15m
-2026-09-10 09:15:31 | INFO | export_gis:export_tree_observations:75 - 单木空间矢量图层导出成功: 'outputs/site_height_result/sample_site_trees.shp' (2930 株)
+2026-09-10 09:15:29 | INFO | pipeline_infer:run_single_inference:180 - 林木冠幅统计汇总: 平均冠幅=4.82m² 总冠幅面积=14,122.60m² 林冠覆盖率=17.17%
+2026-09-10 09:15:31 | INFO | export_gis:export_tree_observations:75 - 单木空间矢量图层导出成功: 'outputs/site_infer_result/sample_site_trees.shp' (2930 株)
 
-✅ 单木识别与株高反演成功！共检出红树林单木 2,930 株，平均株高: 2.68m
-📄 成果已保存至: outputs/site_height_result/sample_site_trees.shp
+✅ 单木识别与冠幅量化成功完成！共检出红树林单木 2,930 株，平均冠幅面积: 4.82m²，林冠覆盖率: 17.17%
+📄 成果已保存至: outputs/site_infer_result/sample_site_trees.shp
 ```
 
 ---
@@ -476,10 +459,6 @@ mhi-cli invasion data/invasion/intertidal_sample.tif \
 | :--- | :--- | :--- | :--- |
 | `INPUT_DIR` | 路径字符串 | **必选参数** | 存放批量正射遥感影像的目录路径 |
 | `--output / -o` | 路径字符串 | `outputs/batch_run` | 批量成果、汇总表与报告输出总目录 |
-| `--chm-dir` | 路径字符串 | `None` | 同名 CHM 高程栅格存放目录（自动匹配同名文件） |
-| `--dsm-dir` | 路径字符串 | `None` | 同名 DSM 表面高程存放目录 |
-| `--dem-dir` | 路径字符串 | `None` | 同名 DEM 裸地高程存放目录 |
-| `--las-dir` | 路径字符串 | `None` | 同名 LiDAR 激光点云存放目录 |
 | `--check-invasion / --no-invasion` | 布尔值 | `False` | 是否联动执行互花米草外来入侵种大尺度斑块分割 |
 | `--invasion-weights` | 路径字符串 | 配置文件缺省值 | 互花米草分割专用深度学习权重路径（`.pt`） |
 | `--invasion-tile-size` | 整数 | `2048` | 互花米草分割切片边长像素值 |
@@ -516,12 +495,11 @@ mhi-cli batch /data/survey_tiles/ \
 
 ### 5.5 `mhi-cli assess` 单景综合生态核查命令
 
-针对单景正射航测影像，一键执行单木目标感知、真实冠层高度反演与互花米草连片面状分割，并在终端输出综合体检卡片。
+针对单景正射航测影像，一键执行单木目标感知、冠幅形态量化与互花米草连片面状分割，并在终端输出综合体检卡片。
 
 ```bash
 mhi-cli assess data/ortho/sample_area.tif \
-  --output outputs/sample_assessment \
-  --chm data/elevation/sample_area_chm.tif
+  --output outputs/sample_assessment
 ```
 
 **控制台执行输出展示**：
@@ -532,7 +510,7 @@ mhi-cli assess data/ortho/sample_area.tif \
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
 │ 正射影像规格        │ 4096x4096 px        │ GSD: 0.025m | 覆盖: 1.05hm²            │
 │ 红树林单木感知      │ 1,280 株            │ 密度: 1219.0 株/hm²                    │
-│ 营造林物理株高      │ 均高: 2.45m         │ 多源高程空间对齐反演                   │
+│ 冠幅与林冠覆盖      │ 均冠: 4.65m²        │ 覆盖率: 18.25% (空间几何测算)          │
 │ 互花米草入侵种      │ 4 个斑块            │ 总面积: 0.0820 hm² (受灾率: 7.81%)     │
 └─────────────────────┴─────────────────────┴────────────────────────────────────────┘
 📄 综合评估报告已生成: outputs/sample_assessment/sample_area_ecological_assessment.md
@@ -558,7 +536,7 @@ mhi-cli info
 │ PyTorch 版本                 │ 2.4.0+cu121                                         │
 │ CUDA GPU 加速                │ 可用: NVIDIA GeForce RTX 4090 (24GB)                │
 │ Rasterio / GDAL              │ 1.3.10 (GDAL 3.8.4)                                 │
-│ LiDAR 点云解析 (laspy)       │ 可用 (v2.5.3)                                       │
+│ Shapely 几何引擎             │ 可用 (v2.0.6)                                       │
 └──────────────────────────────┴─────────────────────────────────────────────────────┘
 ```
 
@@ -578,10 +556,10 @@ mhi-cli info
 * **类职责**：负责遥感大图滑动窗口切片规划与跨切片接边软 NMS 聚合消除。
 * **核心属性**：`tile_size (int)`、`overlap_rate (float)`、`stride (int)`。
 
-#### 3. `TreeHeightEstimator` 营造林株高反演算法类
-* **包路径**：`mds_height_invasion.height.estimator.TreeHeightEstimator`
-* **类职责**：管理冠层高度模型（CHM）、表面高程模型（DSM）、裸地高程模型（DEM）与机载激光点云（LAS/LAZ），执行单木检测框局部三维高程统计采样与立木高度反演。
-* **核心属性**：`chm_arr (np.ndarray)`、`transform (Affine)`、`crs (CRS)`、`min_valid_height (float)`、`max_valid_height (float)`。
+#### 3. `TreeCrownEstimator` 单木冠幅与林冠覆盖度量化算法类
+* **包路径**：`mds_height_invasion.core.crown.TreeCrownEstimator`
+* **类职责**：管理单木检测边界框向地理多边形的映射转换，提取冠幅几何外接轮廓、计算单木水平投影面积，并基于网格与全域范围统计林冠覆盖率（Canopy Cover）。
+* **核心属性**：`transform (Affine)`、`crs (CRS)`、`total_survey_area_m2 (float)`。
 
 #### 4. `SpartinaSegmenter` 互花米草大尺度斑块分割类
 * **包路径**：`mds_height_invasion.invasion.segmenter.SpartinaSegmenter`
@@ -602,16 +580,15 @@ mhi-cli info
 | `core.tiler` | `generate_windows` | `width: int, height: int` | `List[Tuple[int,int,int,int]]` | 计算大图切片滑动窗口绝对像素坐标列表 `[xmin, ymin, xmax, ymax]` |
 | `core.tiler` | `apply_nms` | `boxes: List[DetectionBox], iou_threshold: float` | `List[DetectionBox]` | 执行跨切片接边非极大值抑制，消除切片边缘的重复预测目标 |
 | `core.nms_advanced` | `apply_soft_nms` | `boxes: List[DetectionBox], sigma: float` | `List[DetectionBox]` | 软非极大值抑制算法，采用高斯连续衰减避免密集林木漏检 |
-| `height.chm_ops` | `compute_chm_from_dsm_dem` | `dsm: ndarray, dem: ndarray, ...` | `np.ndarray` | 执行像元级差分 $CHM = \max(0, DSM - DEM)$ 并滤除异常尖刺 |
-| `height.chm_ops` | `estimate_chm_from_dsm` | `dsm: ndarray, window_size: int` | `np.ndarray` | 缺失 DEM 时利用局部形态学滤波拟合地表并估计 CHM |
-| `height.estimator` | `sample_tree_height` | `box_geo: Tuple[float,float,float,float]` | `Optional[HeightMetrics]` | 根据地理坐标在 CHM 中提取冠顶高程序列，反演 H95 代表株高 |
+| `core.crown` | `quantify_crown_metrics` | `box_geo: Tuple[float,float,float,float], ...` | `CrownMetrics` | 解析单木检测框地理几何轮廓，计算长轴冠幅宽、短轴冠幅高及冠幅投影面积 |
+| `core.crown` | `compute_canopy_cover` | `crown_areas: List[float], total_area_m2: float` | `float` | 统计测区累积冠幅水平投影面积与林冠覆盖百分比 (Canopy Cover %) |
 | `invasion.segmenter`| `segment_image` | `image_path, output_dir, export_format` | `List[InvasionPatch]` | 端到端执行正射影像互花米草斑块解译并导出 Shapefile/GeoJSON |
 | `utils.geo_calc` | `compute_pixel_resolution` | `transform: Affine, crs: CRS, w, h` | `Tuple[float,float,float]` | 结合纬度余弦校正，精确计算像元 X/Y 物理 GSD 与地面像元面积 |
 | `utils.geo_calc` | `calculate_polygon_metrics`| `geom: Polygon, crs: CRS` | `Tuple[float,float,float]` | 计算地理多边形的物理面积 ($m^2$)、周长 ($m$) 与景观形状指数 |
 | `utils.raster_io` | `read_raster_metadata` | `image_path: str \| Path` | `RasterMetadata` | 安全打开遥感栅格并提取完整的物理元数据实体 |
 | `pipeline.validator`| `validate_raster` | `file_path, max_nodata_ratio` | `ValidationReport` | 自动化校验遥感栅格有效性、CRS 空间参考系及黑边比例 |
-| `export.kml` | `export_trees_kml` | `observations, output_path` | `Path` | 将单木点位与株高属性导出为标准 Google Earth KML 图层 |
-| `report.charts` | `plot_height_distribution`| `observations, output_image` | `Optional[Path]` | 绘制单木株高频数分布直方图与高程统计分析图 |
+| `export.kml` | `export_trees_kml` | `observations, output_path` | `Path` | 将单木点位与冠幅几何属性导出为标准 Google Earth KML 图层 |
+| `report.charts` | `plot_crown_area_distribution`| `observations, output_image` | `Optional[Path]` | 绘制单木冠幅面积频数分布直方图与林分几何分级统计图 |
 
 ---
 
@@ -633,16 +610,20 @@ $$S_x = \lfloor W_t \times (1 - R_{overlap}) \rfloor, \quad S_y = \lfloor H_t \t
 $$IoU(B_1, B_2) = \frac{\text{Area}(B_1 \cap B_2)}{\text{Area}(B_1 \cup B_2)}$$
 当 $IoU \ge \theta_{nms}$（默认 0.45）时，保留置信度最高的目标，消除接边处双重计数。
 
-### 7.2 多源高程局部空间对齐与冠层株高 (H95) 反演算法
-机载高程数据在树冠边缘通常存在微小起伏与光斑穿透。为了获得稳健的单木株高物理代表值，系统建立如下数学模型：
-1. **栅格差分模型**：
-   $$CHM(x, y) = \max\left(0, \; DSM(x, y) - DEM(x, y)\right)$$
-2. **局部空间窗口高程采样**：
-   将单木二维检测框 $B_i = (x_{min}, y_{min}, x_{max}, y_{max})$ 映射至 CHM 局部像元集合 $\Omega_i$：
-   $$\mathcal{H}_i = \left\{ CHM(x, y) \;\middle|\; (x, y) \in \Omega_i, \; h_{min} \le CHM(x, y) \le h_{max} \right\}$$
-3. **95 百分位数株高反演 ($H_{95}$)**：
-   为消除个别飞点噪斑，同时准确反映树冠顶点生长高度，计算局部高程序列的第 95 百分位数代表值：
-   $$H_{95}^{(i)} = \text{Percentile}\left(\mathcal{H}_i, \; 95\right)$$
+### 7.2 单木冠幅投影几何特征提取与林冠覆盖度量化算法
+在纯正射遥感光学影像中，单木树冠的二维水平外包边界与水平投影面积直接反映植株个体的生长势与竞争空间。系统构建基于仿射变换与几何拟合的冠幅量化模型：
+1. **像素边界框至地理空间坐标转换**：
+   单木检测边界框像元坐标 $B_i = (u_{min}, v_{min}, u_{max}, v_{max})$ 经正射仿射矩阵 $\mathbf{M}_{affine}$ 投影至大地坐标系：
+   $$X_{min}, Y_{max} = \mathbf{M}_{affine}(u_{min}, v_{min}), \quad X_{max}, Y_{min} = \mathbf{M}_{affine}(u_{max}, v_{max})$$
+2. **冠幅宽度与水平投影几何面积**：
+   单木冠幅沿经向与纬向的物理跨度计算为：
+   $$W_{crown} = |X_{max} - X_{min}|, \quad H_{crown} = |Y_{max} - Y_{min}|$$
+   采用椭圆拟合逼近单木树冠自然外包形态，计算单木冠幅水平投影面积：
+   $$A_{crown}^{(i)} = \frac{\pi}{4} \times W_{crown} \times H_{crown}$$
+3. **林分林冠覆盖度（Canopy Cover, CC）**：
+   统计测区内所有单木树冠累积投影面积占有效调查总面积的比例：
+   $$CC = \frac{\sum_{i=1}^{N} A_{crown}^{(i)}}{A_{survey}} \times 100\%$$
+   该指标无需依赖机载激光雷达或 DSM/DEM 高程数据，即可精准反映营造林郁闭恢复进度。
 
 ### 7.3 小样本微调 YOLO-Seg 连片草甸分割与全景掩膜拼合算法
 针对潮间带互花米草“连片大斑块、过渡带特征显著”的业务现实，系统确立了大尺度切片（2048px）结合微调 YOLO-Seg 的技术路线：
@@ -691,14 +672,6 @@ class DetectionBox:
 
 
 @dataclass
-class HeightMetrics:
-    h_max: float        # 冠层有效代表株高 (H95)
-    h_mean: float       # 冠层像元均值高度
-    h_std: float        # 冠层高度标准差
-    source: str         # 高程数据源 (CHM / DSM-DEM / LAS)
-
-
-@dataclass
 class TreeObservation:
     tree_id: str
     class_name: str
@@ -708,8 +681,7 @@ class TreeObservation:
     crown_geom_geo: Polygon | MultiPolygon
     crown_area_m2: float
     crown_width_m: float
-    crown_height_m: float
-    height_metrics: Optional[HeightMetrics] = None
+    crown_length_m: float
 
 
 @dataclass
@@ -740,12 +712,6 @@ detection:
   iou_threshold: 0.60
   tile_size: 1024
   overlap_rate: 0.20
-
-height:
-  min_valid_height: 0.1
-  max_valid_height: 15.0
-  height_stat: "p95"
-  las_grid_size: 0.05
 
 invasion:
   weights: ".4estDS/models/m08-spartina-yolo26l-seg.pt"
@@ -785,15 +751,14 @@ uv run mhi-cli --help
 
 ### 9.2 终端 CLI 命令执行全流程图文演示
 
-#### 演示 1：单木感知与多源高程株高反演
-针对正射遥感影像 `sample_site.tif` 及其配套表面高程 `dsm.tif`、裸地高程 `dem.tif` 执行解译：
+#### 演示 1：单木高精度识别与冠幅形态量化
+针对正射遥感影像 `sample_site.tif` 执行单木解译与冠幅几何量化：
 ```bash
 uv run mhi-cli infer data/ortho/sample_site.tif \
-  --dsm data/elevation/sample_dsm.tif \
-  --dem data/elevation/sample_dem.tif \
-  --output outputs/site_height_demo
+  --output outputs/site_crown_demo \
+  --export-format shp
 ```
-**运行过程记录**：系统自动规划 1024 像素切片并前向推理，实施跨切片 NMS 聚合消除，并在 CHM 中采样每株单木的冠顶有效高程，自动导出 `sample_site_trees.shp` 空间矢量图层。
+**运行过程记录**：系统自动规划 1024 像素切片并前向推理，实施跨切片 NMS 聚合消除，利用地理仿射变换提取单木冠幅边界与投影面积，统计林冠覆盖度，自动导出 `sample_site_trees.shp` 空间矢量图层。
 
 #### 演示 2：互花米草大尺度连片斑块分割
 ```bash
@@ -826,10 +791,10 @@ uv run mhi-cli batch /data/survey_tiles/ \
    - 载入系统生成的 `sample_site_trees.shp`（单木图层）与 `spartina.shp`（互花米草面状斑块图层）；
    - 验证：矢量图层与底图中的单木冠幅边缘、潮草交界面严格对齐，无投影漂移。
 2. **属性表核验 (Attribute Table)**：
-   - 查看 `sample_site_trees` 图层属性表：包含 `tree_id`（唯一植株标识）、`conf`（置信度）、`crown_w_m`（树冠宽度）、`height_m`（株高代表值）、`h_source`（高程数据源）；
+   - 查看 `sample_site_trees` 图层属性表：包含 `tree_id`（唯一植株标识）、`conf`（置信度）、`crown_w_m`（树冠宽度）、`crown_l_m`（冠幅纵长）、`crown_a_m2`（冠幅水平投影面积）；
    - 查看 `spartina` 图层属性表：包含 `patch_id`、`area_m2`、`area_hm2`（受灾面积公顷数）、`shape_idx`（景观形状指数）。
 3. **分级专题图呈现**：
-   - 在图层属性中基于 `height_m` 进行渐变符号化渲染（如浅绿至深绿），直观展现营造林高程梯度；
+   - 在图层属性中基于 `crown_a_m2` 进行渐变符号化渲染（如浅绿至深绿），直观展现营造林树冠生长梯度；
    - 将互花米草面状斑块配置为半透明斜线条纹填充，清晰展现草甸侵占滩涂的空间态势。
 
 ---

@@ -1,4 +1,4 @@
-"""mds-HI 单元测试套件."""
+"""mds-HI 单元测试套件 (单木冠幅形态与入侵物种识别)."""
 import tempfile
 from pathlib import Path
 import numpy as np
@@ -8,11 +8,11 @@ from rasterio.transform import from_origin
 from typer.testing import CliRunner
 
 from mds_height_invasion.config import MhiAppConfig, load_config
-from mds_height_invasion.contracts import DetectionBox, HeightMetrics, TreeObservation, InvasionPatch
+from mds_height_invasion.contracts import DetectionBox, TreeObservation, InvasionPatch, RunSummary
 from mds_height_invasion.core.tiler import SlidingWindowTiler, apply_nms, compute_iou
-from mds_height_invasion.height.chm_ops import compute_chm_from_dsm_dem, estimate_chm_from_dsm
-from mds_height_invasion.height.estimator import TreeHeightEstimator
 from mds_height_invasion.export.gis import export_tree_observations, export_invasion_patches
+from mds_height_invasion.report.charts import EcologicalChartGenerator
+from mds_height_invasion.report.renderer import EcologicalReportRenderer
 from mds_height_invasion.cli import app
 
 runner = CliRunner()
@@ -22,7 +22,8 @@ def test_config_load():
     cfg = load_config()
     assert isinstance(cfg, MhiAppConfig)
     assert cfg.detection.tile_size == 1024
-    assert cfg.height.max_valid_height == 15.0
+    assert hasattr(cfg, "invasion")
+    assert not hasattr(cfg, "height")
 
 
 def test_tiler_and_nms():
@@ -44,45 +45,25 @@ def test_tiler_and_nms():
     assert kept[1].confidence == 0.85
 
 
-def test_chm_operations():
-    dsm = np.array([[5.0, 6.0], [7.0, 8.0]], dtype=np.float32)
-    dem = np.array([[2.0, 2.0], [2.0, 2.0]], dtype=np.float32)
-
-    chm = compute_chm_from_dsm_dem(dsm, dem, max_valid_height=10.0, min_valid_height=0.1)
-    assert chm.shape == (2, 2)
-    assert np.allclose(chm, [[3.0, 4.0], [5.0, 6.0]])
-
-    # 测试 DSM 形态学估算
-    dsm_large = np.random.uniform(2.0, 8.0, size=(30, 30)).astype(np.float32)
-    est_chm = estimate_chm_from_dsm(dsm_large, window_size=5)
-    assert est_chm.shape == (30, 30)
-    assert np.all(est_chm >= 0.0)
-
-
-def test_tree_height_estimator():
-    # 构建模拟 CHM
-    chm_matrix = np.full((100, 100), 2.5, dtype=np.float32)
-    # 在中心放置一株高树 (4.2m)
-    chm_matrix[40:60, 40:60] = 4.2
-    transform = from_origin(110.0, 20.0, 0.0001, 0.0001)
-    crs = rasterio.crs.CRS.from_epsg(4326)
-
-    estimator = TreeHeightEstimator(
-        chm_arr=chm_matrix,
-        transform=transform,
-        crs=crs,
-        source_name="mock_chm",
-        min_valid_height=0.1,
-    )
-
-    # 模拟树木检测框 (位于高树区域)
-    # minx=110.004, miny=19.994, maxx=110.006, maxy=19.996
-    box_geo = (110.004, 19.994, 110.006, 19.996)
-    metrics = estimator.sample_tree_height(box_geo)
-
-    assert metrics is not None
-    assert metrics.h_max > 4.0
-    assert metrics.source == "mock_chm"
+def test_crown_metrics_and_charts():
+    # 测试冠幅形态提取与图表生成
+    obs_list = [
+        TreeObservation(
+            tree_id=f"T_{i:03d}",
+            class_name="TREE",
+            confidence=0.9,
+            box_px=(10, 10, 50, 50),
+            crown_width_m=2.0 + i * 0.2,
+            crown_length_m=2.2 + i * 0.2,
+            crown_area_m2=(2.0 + i * 0.2) * (2.2 + i * 0.2),
+        )
+        for i in range(10)
+    ]
+    with tempfile.TemporaryDirectory() as tmpdir:
+        chart_p = Path(tmpdir) / "crown_dist.png"
+        res = EcologicalChartGenerator.plot_crown_area_distribution(obs_list, chart_p)
+        assert res is not None
+        assert chart_p.exists()
 
 
 def test_gis_export():
@@ -96,11 +77,9 @@ def test_gis_export():
                 box_px=(10, 10, 50, 50),
                 center_geo=(110.123, 20.456),
                 crown_width_m=2.1,
-                crown_height_m=2.3,
+                crown_length_m=2.3,
                 crown_area_m2=4.8,
-                properties={"height_m": 3.4},
             )
-
         ]
 
         csv_file = export_tree_observations(obs, tmp_p / "test_trees.csv", export_format="csv")
@@ -116,6 +95,7 @@ def test_cli_help():
     assert "infer" in result.output
     assert "batch" in result.output
     assert "invasion" in result.output
+    assert "assess" in result.output
     assert "info" in result.output
 
 
@@ -124,10 +104,8 @@ def test_geo_calc_and_raster_io():
     from mds_height_invasion.utils.geo_calc import (
         compute_pixel_resolution,
         calculate_polygon_metrics,
-        pixel_box_to_geo_polygon,
     )
     from mds_height_invasion.utils.raster_io import (
-        read_raster_metadata,
         compute_exg_index,
     )
 
@@ -143,7 +121,7 @@ def test_geo_calc_and_raster_io():
     area, perim, shape_idx = calculate_polygon_metrics(poly, crs)
     assert np.isclose(area, 100.0)
     assert np.isclose(perim, 40.0)
-    assert shape_idx > 1.0  # 正方形形状指数约为 40 / (2 * sqrt(pi*100)) ≈ 1.128
+    assert shape_idx > 1.0
 
     rgb = np.zeros((3, 50, 50), dtype=np.float32)
     rgb[1, :, :] = 100.0  # 纯绿
@@ -165,7 +143,7 @@ def test_spartina_segmenter_with_geotiff():
         data[0, :, :] = 30
         data[1, :, :] = 40
         data[2, :, :] = 30
-        # 绿色草甸 (EXG 极高，面积 60x60 = 3600 像元 = 36 m²)
+        # 绿色草甸 (EXG 极高)
         data[0, 50:110, 50:110] = 40
         data[1, 50:110, 50:110] = 220
         data[2, 50:110, 50:110] = 40
@@ -195,9 +173,6 @@ def test_spartina_segmenter_with_geotiff():
 
 
 def test_ecological_report_renderer():
-    from mds_height_invasion.contracts import RunSummary
-    from mds_height_invasion.report.renderer import EcologicalReportRenderer
-
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_p = Path(tmpdir)
         rep_file = tmp_p / "test_report.md"
@@ -214,7 +189,7 @@ def test_ecological_report_renderer():
             crs_wkt="EPSG:32649",
             tree_count=350,
             tree_density_per_hm2=350.0,
-            tree_height_summary={"mean_m": 2.4, "max_m": 4.1},
+            tree_crown_summary={"avg_crown_area_m2": 4.5, "canopy_cover_percent": 15.75},
             invasion_patch_count=3,
             invasion_total_area_hm2=0.08,
             invasion_ratio_percent=8.0,
@@ -228,4 +203,4 @@ def test_ecological_report_renderer():
         assert "test_site_a.tif" in content
         assert "350" in content
         assert "0.080" in content
-
+        assert "4.50" in content

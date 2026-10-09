@@ -1,6 +1,6 @@
-"""批量高通量数据解译与 500 公顷实践验证流水线 (run_batch_inference).
+"""批量高通量数据解译流水线 (run_batch_inference).
 
-支持全目录正射影像自动化巡检、多源高程自动配对解译、互花米草入侵检测联动、指标累计汇算与生态实践总结报告导出.
+支持全目录正射影像自动化巡检、互花米草入侵检测联动、指标累计汇算与生态实践总结报告导出.
 """
 from __future__ import annotations
 
@@ -20,36 +20,10 @@ from .infer import run_single_inference
 log = get_logger("pipeline_batch")
 
 
-def _find_matching_multisource(stem: str, directory: Optional[str | Path], extensions: tuple) -> Optional[Path]:
-    """根据正射影像名在对应目录中模糊匹配同名高程/点云文件."""
-    if not directory:
-        return None
-    dir_p = Path(directory)
-    if not dir_p.exists():
-        return None
-
-    # 精确匹配
-    for ext in extensions:
-        candidate = dir_p / f"{stem}{ext}"
-        if candidate.exists():
-            return candidate
-
-    # 模糊包含匹配
-    for f in dir_p.iterdir():
-        if f.is_file() and f.suffix.lower() in extensions and stem in f.stem:
-            return f
-    return None
-
-
 def run_batch_inference(
     input_dir: str | Path,
     output_dir: str | Path,
     config: MhiAppConfig,
-    # 多源高程匹配目录 (可选)
-    chm_dir: Optional[str | Path] = None,
-    dsm_dir: Optional[str | Path] = None,
-    dem_dir: Optional[str | Path] = None,
-    las_dir: Optional[str | Path] = None,
     # 互花米草入侵种联动参数
     check_invasion: bool = False,
     invasion_weights: Optional[str | Path] = None,
@@ -61,7 +35,7 @@ def run_batch_inference(
     generate_report: bool = True,
     run_id: Optional[str] = None,
 ) -> List[RunSummary]:
-    """批量执行目录下全部正射影像的单木识别、株高反演与入侵种综合解译."""
+    """批量执行目录下全部正射影像的单木识别、冠幅形态量化与入侵种综合解译."""
     t_start = time.time()
     in_dir = Path(input_dir)
     out_dir = Path(output_dir)
@@ -104,24 +78,13 @@ def run_batch_inference(
     for i, img_p in enumerate(images, 1):
         log.info(">>> 正在处理第 [{}/{}] 景影像: '{}'", i, len(images), img_p.name)
         stem = img_p.stem
-
-        # 智能搜寻配对的多源高程数据
-        matched_chm = _find_matching_multisource(stem, chm_dir, (".tif", ".tiff"))
-        matched_dsm = _find_matching_multisource(stem, dsm_dir, (".tif", ".tiff"))
-        matched_dem = _find_matching_multisource(stem, dem_dir, (".tif", ".tiff"))
-        matched_las = _find_matching_multisource(stem, las_dir, (".las", ".laz"))
-
         img_out_dir = out_dir / stem
         try:
-            # 1. 单木感知与株高反演
+            # 1. 单木感知与冠幅量化
             summary = run_single_inference(
                 image_path=img_p,
                 output_dir=img_out_dir,
                 config=config,
-                chm_path=matched_chm,
-                dsm_path=matched_dsm,
-                dem_path=matched_dem,
-                las_path=matched_las,
                 export_format=export_format,
                 run_id=run_id,
             )
@@ -163,13 +126,15 @@ def run_batch_inference(
     if summaries:
         csv_rows = []
         for s in summaries:
-            h_mean = s.tree_height_summary.get("mean_m") or s.tree_height_summary.get("avg_height_m")
+            avg_crown = s.tree_crown_summary.get("avg_crown_area_m2")
+            canopy_cov = s.tree_crown_summary.get("canopy_cover_percent")
             csv_rows.append({
                 "image_name": s.image_name,
                 "coverage_area_hm2": s.coverage_area_hm2,
                 "tree_count": s.tree_count,
                 "tree_density_per_hm2": s.tree_density_per_hm2,
-                "avg_tree_height_m": h_mean,
+                "avg_crown_area_m2": avg_crown,
+                "canopy_cover_pct": canopy_cov,
                 "invasion_patch_count": s.invasion_patch_count,
                 "invasion_total_area_hm2": s.invasion_total_area_hm2,
                 "invasion_ratio_pct": s.invasion_ratio_percent,

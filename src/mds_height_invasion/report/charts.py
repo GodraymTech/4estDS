@@ -16,18 +16,18 @@ log = get_logger("report_charts")
 class EcologicalChartGenerator:
 
     @staticmethod
-    def plot_height_distribution(
+    def plot_crown_area_distribution(
         observations: List[TreeObservation],
         output_image: str | Path,
         dpi: int = 150,
     ) -> Optional[Path]:
-        heights = [
-            obs.height_metrics.h_max
+        crown_areas = [
+            obs.crown_area_m2
             for obs in observations
-            if obs.height_metrics and obs.height_metrics.h_max > 0.0
+            if obs.crown_area_m2 is not None and obs.crown_area_m2 > 0.0
         ]
 
-        if not heights:
+        if not crown_areas:
             return None
 
         out_p = Path(output_image)
@@ -35,21 +35,21 @@ class EcologicalChartGenerator:
 
         fig, ax = plt.subplots(figsize=(8, 5))
         n, bins, patches = ax.hist(
-            heights,
-            bins=min(20, max(5, len(heights) // 5)),
+            crown_areas,
+            bins=min(20, max(5, len(crown_areas) // 5)),
             color="#2E7D32",
             edgecolor="#1B5E20",
             alpha=0.85,
         )
 
-        mean_val = float(np.mean(heights))
-        p95_val = float(np.percentile(heights, 95))
+        mean_val = float(np.mean(crown_areas))
+        p95_val = float(np.percentile(crown_areas, 95))
 
-        ax.axvline(mean_val, color="#D32F2F", linestyle="--", linewidth=2, label=f"Mean: {mean_val:.2f}m")
-        ax.axvline(p95_val, color="#FF8F00", linestyle=":", linewidth=2, label=f"P95: {p95_val:.2f}m")
+        ax.axvline(mean_val, color="#D32F2F", linestyle="--", linewidth=2, label=f"Mean: {mean_val:.2f}m²")
+        ax.axvline(p95_val, color="#FF8F00", linestyle=":", linewidth=2, label=f"P95: {p95_val:.2f}m²")
 
-        ax.set_title("Mangrove Tree Height Distribution", fontsize=14, pad=12)
-        ax.set_xlabel("Canopy Height (meters)", fontsize=11)
+        ax.set_title("Mangrove Tree Crown Area Distribution", fontsize=14, pad=12)
+        ax.set_xlabel("Crown Area (m²)", fontsize=11)
         ax.set_ylabel("Tree Count (stems)", fontsize=11)
         ax.grid(True, linestyle="--", alpha=0.5)
         ax.legend(frameon=True)
@@ -58,7 +58,7 @@ class EcologicalChartGenerator:
         fig.savefig(out_p, dpi=dpi)
         plt.close(fig)
 
-        log.info("单木树高分布统计图表生成成功: '{}'", out_p)
+        log.info("单木冠幅面积分布统计图表生成成功: '{}'", out_p)
         return out_p
 
     @staticmethod

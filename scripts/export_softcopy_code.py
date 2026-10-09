@@ -31,11 +31,10 @@ MODULE_ORDER = [
     "src/mds_height_invasion/utils/spatial_index.py",
     "src/mds_height_invasion/core/tiler.py",
     "src/mds_height_invasion/core/detector.py",
+    "src/mds_height_invasion/core/crown.py",
     "src/mds_height_invasion/core/nms_advanced.py",
-    "src/mds_height_invasion/height/chm_ops.py",
-    "src/mds_height_invasion/height/estimator.py",
-    "src/mds_height_invasion/height/las_ops.py",
     "src/mds_height_invasion/invasion/segmenter.py",
+    "src/mds_height_invasion/invasion/dataset_prep.py",
     "src/mds_height_invasion/export/gis.py",
     "src/mds_height_invasion/export/kml.py",
     "src/mds_height_invasion/report/renderer.py",
@@ -43,7 +42,9 @@ MODULE_ORDER = [
     "src/mds_height_invasion/pipeline/validator.py",
     "src/mds_height_invasion/pipeline/infer.py",
     "src/mds_height_invasion/pipeline/batch.py",
-    "src/mds_height_invasion/invasion/dataset_prep.py",
+    "scripts/train_spartina_seg.py",
+    "scripts/transplant_weights.py",
+    "tests/test_mds_height_invasion.py",
 ]
 
 

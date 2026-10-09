@@ -38,19 +38,8 @@ class DetectionBox:
 
 
 @dataclass
-class HeightMetrics:
-    """植株冠层与高度物理反演指标 (单位: 米)."""
-    h_max: float               # 95 分位代表高度 (消除突出异常尖刺)
-    h_mean: float              # 冠顶局部均值高度
-    h_std: float               # 局部冠层高度离散度
-    source: str                # 高度提取来源: 'chm' | 'dsm_dem' | 'las' | 'morphology'
-    raw_max: Optional[float] = None
-    pixel_count: int = 0
-
-
-@dataclass
 class TreeObservation:
-    """单木观测成果实体，融合光谱识别、地理坐标与树高反演."""
+    """单木观测成果实体，融合光谱识别、地理坐标与冠幅形态."""
     tree_id: str
     class_name: str
     confidence: float
@@ -59,8 +48,7 @@ class TreeObservation:
     crown_geom_geo: Optional[Polygon] = None          # 树冠多边形 (地理坐标系)
     crown_area_m2: Optional[float] = None            # 冠幅面积 (平方米)
     crown_width_m: Optional[float] = None            # 冠幅地理宽度 (米)
-    crown_height_m: Optional[float] = None           # 冠幅地理长度 (米)
-    height_metrics: Optional[HeightMetrics] = None   # 树高反演结果
+    crown_length_m: Optional[float] = None           # 冠幅地理纵长 (米)
     properties: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -94,7 +82,7 @@ class RunSummary:
     tree_count: int = 0
     tree_species_distribution: Dict[str, int] = field(default_factory=dict)
     tree_density_per_hm2: Optional[float] = None
-    tree_height_summary: Dict[str, float] = field(default_factory=dict)
+    tree_crown_summary: Dict[str, float] = field(default_factory=dict)
 
     # 入侵种监测统计
     invasion_patch_count: int = 0

@@ -31,9 +31,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-pointcloud = [
-  "laspy[lazrs]>=2.5.0",
-]
 dev = [
   "pytest>=8.0.0",
 ]
