@@ -242,7 +242,7 @@ export function ImportVectorModal({ open, row, onClose, onSuccess }: ImportVecto
                     {sourceMode === "server" ? (
                         <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
                             <Input
-                                placeholder="输入服务端的 .shp, .zip, .geojson, .gpkg, .kmz 文件绝对路径 (支持 Windows 路径自动转换)"
+                                placeholder="输入/粘贴 .shp, .zip, .geojson, .gpkg, .kmz 文件绝对路径"
                                 value={serverPath}
                                 onChange={(e) => {
                                     const val = e.target.value;

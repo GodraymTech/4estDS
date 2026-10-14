@@ -54,6 +54,7 @@ uv run 4estds infer data/多源数据研究_徐闻/DOM/xuwen_1024px.jpg --arch m
 ./start.sh stop      # 停止开发服务释放显存与端口
 ./start.sh restart   # 重启开发服务
 ```
+
 - **Web 界面**: `http://localhost:5174` (带 HMR 热重载)
 - **API 接口**: `http://127.0.0.1:8001/api/v1`
 
@@ -62,19 +63,22 @@ uv run 4estds infer data/多源数据研究_徐闻/DOM/xuwen_1024px.jpg --arch m
 生产环境采用不可变制品发布体系，**无 `.git` 依赖**，前端编译为静态资源由 FastAPI 同源托管，统一运行在端口 `8000`。
 
 1. **版本发布打包**:
-   ```bash
-   ./scripts/release.sh v1.0.2
-   ```
-   自动化构建前端 `dist/`、同步 Python 生产依赖，并原子切换至 `/home/ray/rays/release/4estds`。
+
+    ```bash
+    ./scripts/release.sh v1.0.2
+    ```
+
+    自动化构建前端 `dist/`、同步 Python 生产依赖，并原子切换至 `/home/ray/rays/release/4estds`。
 
 2. **生产守护与开机自启 (Systemd 用户服务)**:
    由 Linux 原生 `systemd --user` 托管，开机自动运行且故障自动重启：
-   ```bash
-   systemctl --user status 4estds    # 查看生产服务状态
-   systemctl --user restart 4estds   # 重启生产服务
-   systemctl --user stop 4estds      # 停止生产服务
-   journalctl --user -u 4estds -f    # 实时查看生产日志
-   ```
+    ```bash
+    systemctl --user status 4estds    # 查看生产服务状态
+    systemctl --user restart 4estds   # 重启生产服务
+    systemctl --user stop 4estds      # 停止生产服务
+    journalctl --user -u 4estds -f    # 实时查看生产日志
+    ```
+
 - **生产统一入口**: `http://localhost:8000` (同时承载 Web 页面与全部 API，零跨域)
 - **共享持久化数据**: 位于 `/home/ray/rays/release/4estds/shared/`（数据库、日志、私密密钥与模型软链接）
 
@@ -87,13 +91,16 @@ uv run 4estds infer data/多源数据研究_徐闻/DOM/xuwen_1024px.jpg --arch m
 若要在全新的一台机器上建立 4estDS 生产环境，按以下 4 步执行：
 
 ##### 步骤 1: 准备宿主系统依赖
+
 ```bash
 sudo apt update && sudo apt install -y redis-server git curl
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
 ##### 步骤 2: 传输大模型权重与环境密钥 (关键卡点)
+
 大模型权重（几个 GB）与私密密钥（`.env`）不随 Git 代码仓库分发，需从现有机器同步：
+
 ```bash
 # 1. 创建共享数据目录
 mkdir -p /home/ray/rays/release/4estds/shared/.4estDS
@@ -110,6 +117,7 @@ chmod 600 /home/ray/rays/release/4estds/shared/.env
 ```
 
 ##### 步骤 3: 获取源码并一键制品打包
+
 ```bash
 # 克隆发布标签代码
 git clone -b v1.0.2 https://github.com/GodraymTech/4estDS.git ~/4estDS_build
@@ -120,6 +128,7 @@ cd ~/4estDS_build
 ```
 
 ##### 步骤 4: 注册 Systemd 开机自启服务
+
 ```bash
 mkdir -p ~/.config/systemd/user
 cat > ~/.config/systemd/user/4estds.service <<'EOF'
@@ -152,6 +161,7 @@ loginctl enable-linger $USER
 systemctl --user daemon-reload
 systemctl --user enable --now 4estds
 ```
+
 启动后访问 `http://<机器IP>:8000` 即可直接使用完整系统。
 
 ## 完整教程

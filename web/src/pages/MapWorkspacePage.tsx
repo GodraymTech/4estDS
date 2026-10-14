@@ -34,6 +34,11 @@ import { MapGlassPanel } from "../shared/ui/MapGlassPanel";
 import { MapStage } from "../shared/ui/MapStage";
 import { TemporaryLayersPanel, LayersIcon } from "../features/map-layers/TemporaryLayersPanel";
 import { useTempLayersStore } from "../features/map-layers/tempLayersStore";
+import { buildMapLibreColorExpression } from "../features/map-layers/symbologyHelper";
+import { AttributeTableDrawer } from "../features/map-layers/AttributeTableDrawer";
+import { VectorLayerEditorBar } from "../features/map-layers/VectorLayerEditorBar";
+import { VectorLayerEditorAdapter, type VectorEditorMode } from "../features/map-layers/VectorLayerEditorAdapter";
+import turfBbox from "@turf/bbox";
 import {
     basemapById,
     boundsOf,
@@ -191,11 +196,97 @@ export function MapWorkspacePage() {
         addLayer,
         toggleLayerVisibility,
         changeLayerColor,
+        updateLayerSymbology,
+        activeTableLayerId,
+        setActiveTableLayerId,
+        editingLayerId,
+        setEditingLayerId,
+        updateLayerGeojson,
         removeLayer,
         clearAllLayers,
         setSelectedFeature: setSelectedTempFeature,
     } = useTempLayersStore();
     const activeTempLayerIds = useRef<string[]>([]);
+    const activeTableLayer = tempLayers.find((l) => l.id === activeTableLayerId) || null;
+    const editingLayer = tempLayers.find((l) => l.id === editingLayerId) || null;
+
+    const [editorMode, setEditorMode] = useState<VectorEditorMode>("select");
+    const editorAdapterRef = useRef<VectorLayerEditorAdapter | null>(null);
+
+    useEffect(() => {
+        if (!map || !ready) return;
+        const nativeMap = map.getNativeMap?.();
+        if (!nativeMap) return;
+
+        if (editingLayerId && editingLayer) {
+            editorAdapterRef.current?.stop();
+            try {
+                const adapter = new VectorLayerEditorAdapter(nativeMap, editingLayer.geojson);
+                editorAdapterRef.current = adapter;
+                setEditorMode("select");
+            } catch (e) {
+                console.warn("启动矢量编辑态异常:", e);
+            }
+        } else {
+            if (editorAdapterRef.current) {
+                editorAdapterRef.current.stop();
+                editorAdapterRef.current = null;
+            }
+        }
+
+        return () => {
+            if (editorAdapterRef.current) {
+                editorAdapterRef.current.stop();
+                editorAdapterRef.current = null;
+            }
+        };
+    }, [editingLayerId, map, ready]);
+
+    const handleSaveEditedLayer = () => {
+        if (!editorAdapterRef.current || !editingLayerId) return;
+        try {
+            const snapshot = editorAdapterRef.current.getSnapshot();
+            updateLayerGeojson(editingLayerId, snapshot);
+            message.success(`已保存图层 [${editingLayer?.name}] 的要素修改`);
+        } catch (e: any) {
+            message.error(e.message || "保存修改失败");
+        } finally {
+            setEditingLayerId(null);
+        }
+    };
+
+    const handleZoomToTableFeature = (feat: any) => {
+        if (!map || !feat) return;
+        try {
+            const b = turfBbox(feat);
+            if (b && b.length === 4) {
+                const [minX, minY, maxX, maxY] = b;
+                if (minX === maxX && minY === maxY) {
+                    map.flyTo([minX, minY], 17);
+                } else {
+                    map.fitBounds(
+                        [
+                            [minX, minY],
+                            [maxX, maxY],
+                        ],
+                        60
+                    );
+                }
+            }
+            const isPoint = feat.geometry?.type?.includes("Point");
+            const isLine = feat.geometry?.type?.includes("Line");
+            map.setGeoJsonLayer({
+                id: "temp_feature_highlight",
+                kind: isPoint ? "point" : isLine ? "line" : "polygon",
+                data: feat,
+                color: "#f59e0b",
+                opacity: 0.85,
+                lineWidth: 4,
+            });
+        } catch (e) {
+            console.error("Zoom to feature failed", e);
+        }
+    };
     const [hoveredDetection, setHoveredDetection] = useState<{
         feature: GeoFeature;
         x: number;
@@ -917,13 +1008,17 @@ export function MapWorkspacePage() {
             if (layer.visible) {
                 currentIds.push(fillId, lineId, circleId);
 
+                const colorExpr = buildMapLibreColorExpression(layer.symbology, layer.color);
+                const fillOpacity = layer.symbology?.opacity ?? 0.35;
+                const lineWidth = layer.symbology?.lineWidth ?? 2;
+
                 map.setGeoJsonLayer({
                     id: fillId,
                     sourceId: layer.id,
                     kind: "polygon",
                     data: layer.geojson,
-                    color: layer.color,
-                    opacity: 0.35,
+                    color: colorExpr,
+                    opacity: fillOpacity,
                 });
 
                 map.setGeoJsonLayer({
@@ -931,8 +1026,8 @@ export function MapWorkspacePage() {
                     sourceId: layer.id,
                     kind: "line",
                     data: layer.geojson,
-                    color: layer.color,
-                    lineWidth: 2,
+                    color: colorExpr,
+                    lineWidth: lineWidth,
                     opacity: 0.9,
                 });
 
@@ -941,7 +1036,7 @@ export function MapWorkspacePage() {
                     sourceId: layer.id,
                     kind: "point",
                     data: layer.geojson,
-                    color: layer.color,
+                    color: colorExpr,
                     opacity: 0.85,
                 });
             } else {
@@ -1247,6 +1342,10 @@ export function MapWorkspacePage() {
                     layers={tempLayers}
                     onToggleVisibility={toggleLayerVisibility}
                     onChangeColor={changeLayerColor}
+                    onUpdateSymbology={updateLayerSymbology}
+                    onOpenAttributeTable={(id) => setActiveTableLayerId(id)}
+                    onToggleEdit={(id) => setEditingLayerId(editingLayerId === id ? null : id)}
+                    editingLayerId={editingLayerId}
                     onRemoveLayer={removeLayer}
                     onClearAll={clearAllLayers}
                     onZoomToLayer={(layer) => {
@@ -1328,6 +1427,33 @@ export function MapWorkspacePage() {
                         )}
                     </div>
                 </div>
+            )}
+
+            {editingLayerId && editingLayer && (
+                <VectorLayerEditorBar
+                    layerName={editingLayer.name}
+                    activeMode={editorMode}
+                    onModeChange={(m) => {
+                        setEditorMode(m);
+                        editorAdapterRef.current?.setMode(m);
+                    }}
+                    onSave={handleSaveEditedLayer}
+                    onCancel={() => setEditingLayerId(null)}
+                />
+            )}
+
+            {activeTableLayerId && (
+                <AttributeTableDrawer
+                    open={Boolean(activeTableLayerId)}
+                    layer={activeTableLayer}
+                    onClose={() => {
+                        setActiveTableLayerId(null);
+                        map?.removeLayer("temp_feature_highlight");
+                    }}
+                    onZoomToFeature={handleZoomToTableFeature}
+                    selectedFeatureIndex={null}
+                    onSelectFeatureIndex={() => {}}
+                />
             )}
 
             {!chromeHidden && measureMode !== "idle" ? (

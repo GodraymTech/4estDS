@@ -14,6 +14,8 @@ import type {
   VectorImportOut,
   VectorImportParams,
   ParsedVectorLayerOut,
+  CustomVectorLayerItem,
+  CustomVectorLayerDetailOut,
   AdminDistrictResult,
   GeoReverseResult,
   GeoSearchResult,
@@ -243,6 +245,37 @@ export const endpoints = {
       throw new Error(err.detail || "上传解析失败");
     }
     return res.json();
+  },
+
+  listCustomVectorLayers: (): Promise<CustomVectorLayerItem[]> =>
+    apiGet("/assets/custom-vectors"),
+
+  createCustomVectorLayer: (body: {
+    name: string;
+    category?: string;
+    geojson: any;
+    style_config?: any;
+    source_crs?: string | null;
+  }): Promise<CustomVectorLayerItem> =>
+    apiPostJson("/assets/custom-vectors", body),
+
+  getCustomVectorLayer: (layerId: string): Promise<CustomVectorLayerDetailOut> =>
+    apiGet(`/assets/custom-vectors/${encodeURIComponent(layerId)}`),
+
+  deleteCustomVectorLayer: (layerId: string): Promise<{ status: string }> =>
+    apiDelete(`/assets/custom-vectors/${encodeURIComponent(layerId)}`),
+
+  exportShapefileZip: async (name: string, geojson: any): Promise<Blob> => {
+    const res = await fetch(apiUrl("/assets/vector/export-shapefile"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, geojson }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: "导出 Shapefile 失败" }));
+      throw new Error(err.detail || "导出 Shapefile 失败");
+    }
+    return res.blob();
   },
 
   importVector: (

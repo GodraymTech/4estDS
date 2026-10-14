@@ -717,3 +717,33 @@ class ParsedVectorLayerOut(BaseModel):
     geojson: dict[str, Any]
     warnings: list[str] = Field(default_factory=list)
 
+
+class CustomVectorLayerCreate(BaseModel):
+    name: str
+    category: str = "default"
+    geojson: dict[str, Any]
+    style_config: dict[str, Any] = Field(default_factory=dict)
+    source_crs: Optional[str] = None
+
+
+class CustomVectorLayerItem(BaseModel):
+    layer_id: str
+    name: str
+    category: str
+    feature_count: int
+    geometry_types: list[str] = Field(default_factory=list)
+    bbox: Optional[list[float]] = None
+    style_config: dict[str, Any] = Field(default_factory=dict)
+    file_size_bytes: Optional[int] = None
+    created_at: str
+    updated_at: str
+
+
+class CustomVectorLayerDetailOut(CustomVectorLayerItem):
+    geojson: dict[str, Any]
+
+
+class VectorExportShapefileRequest(BaseModel):
+    name: str
+    geojson: dict[str, Any]
+

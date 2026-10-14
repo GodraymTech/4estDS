@@ -15,9 +15,26 @@ _CORE_TABLES = (
     "tiffs",
     "tract_phases",
     "tracts",
+    "custom_vector_layers",
 )
 
 DDL: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS custom_vector_layers (
+        layer_id        TEXT PRIMARY KEY,
+        name            TEXT NOT NULL,
+        category        TEXT NOT NULL DEFAULT 'default',
+        feature_count   INTEGER NOT NULL DEFAULT 0,
+        geometry_types  TEXT NOT NULL DEFAULT '[]',
+        bbox_json       TEXT,
+        style_json      TEXT NOT NULL DEFAULT '{}',
+        file_path       TEXT NOT NULL,
+        source_crs      TEXT,
+        file_size_bytes INTEGER,
+        created_at      TEXT NOT NULL,
+        updated_at      TEXT NOT NULL
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS blackboard_notes (
         note_id         TEXT PRIMARY KEY,

@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from loguru import logger as log
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 
 from ...db import writer
 from ...db.schema import init_db, resolve_db_path
@@ -44,6 +44,10 @@ from ..schemas import (
     VectorImportOut,
     VectorImportRequest,
     ParsedVectorLayerOut,
+    CustomVectorLayerCreate,
+    CustomVectorLayerItem,
+    CustomVectorLayerDetailOut,
+    VectorExportShapefileRequest,
 )
 
 router = APIRouter(prefix="/assets", tags=["assets"])
@@ -938,3 +942,211 @@ async def upload_and_parse_vector_endpoint(
     finally:
         if tmp_path.exists():
             tmp_path.unlink()
+
+
+VECTOR_STORAGE_DIR = Path("data/vector_layers").resolve()
+VECTOR_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+@router.get("/custom-vectors", response_model=list[CustomVectorLayerItem], summary="获取所有自定义通用矢量资产")
+def list_custom_vectors_endpoint(db_url: str | None = Depends(get_db_url)) -> list[CustomVectorLayerItem]:
+    from ...db.schema import get_db_connection
+    conn = get_db_connection(db_url)
+    rows = conn.execute(
+        "SELECT layer_id, name, category, feature_count, geometry_types, bbox_json, style_json, file_size_bytes, created_at, updated_at "
+        "FROM custom_vector_layers ORDER BY updated_at DESC"
+    ).fetchall()
+    out = []
+    for r in rows:
+        out.append(
+            CustomVectorLayerItem(
+                layer_id=r["layer_id"],
+                name=r["name"],
+                category=r["category"],
+                feature_count=r["feature_count"],
+                geometry_types=json.loads(r["geometry_types"] or "[]"),
+                bbox=json.loads(r["bbox_json"]) if r["bbox_json"] else None,
+                style_config=json.loads(r["style_json"] or "{}"),
+                file_size_bytes=r["file_size_bytes"],
+                created_at=r["created_at"],
+                updated_at=r["updated_at"],
+            )
+        )
+    return out
+
+
+@router.post("/custom-vectors", response_model=CustomVectorLayerItem, summary="保存矢量图层到通用资产库")
+def create_custom_vector_endpoint(
+    body: CustomVectorLayerCreate,
+    db_url: str | None = Depends(get_db_url),
+) -> CustomVectorLayerItem:
+    import uuid
+    from datetime import datetime, timezone
+    from shapely.geometry import shape
+    from ...db.schema import get_db_connection
+
+    features = body.geojson.get("features", [])
+    geom_types = set()
+    bounds_list = []
+
+    for f in features:
+        geom = f.get("geometry")
+        if geom:
+            g_type = geom.get("type")
+            if g_type:
+                geom_types.add(g_type)
+            try:
+                s = shape(geom)
+                if not s.is_empty:
+                    bounds_list.append(s.bounds)
+            except Exception:
+                pass
+
+    total_bbox = None
+    if bounds_list:
+        min_x = min(b[0] for b in bounds_list)
+        min_y = min(b[1] for b in bounds_list)
+        max_x = max(b[2] for b in bounds_list)
+        max_y = max(b[3] for b in bounds_list)
+        total_bbox = [round(min_x, 6), round(min_y, 6), round(max_x, 6), round(max_y, 6)]
+
+    layer_id = f"vec_{uuid.uuid4().hex[:10]}"
+    file_path = VECTOR_STORAGE_DIR / f"{layer_id}.geojson"
+
+    content_str = json.dumps(body.geojson, ensure_ascii=False)
+    file_path.write_text(content_str, encoding="utf-8")
+    file_size = len(content_str.encode("utf-8"))
+
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    conn = get_db_connection(db_url)
+    with conn:
+        conn.execute(
+            "INSERT INTO custom_vector_layers "
+            "(layer_id, name, category, feature_count, geometry_types, bbox_json, style_json, file_path, source_crs, file_size_bytes, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                layer_id,
+                body.name,
+                body.category,
+                len(features),
+                json.dumps(sorted(list(geom_types))),
+                json.dumps(total_bbox) if total_bbox else None,
+                json.dumps(body.style_config, ensure_ascii=False),
+                str(file_path),
+                body.source_crs,
+                file_size,
+                now,
+                now,
+            ),
+        )
+
+    return CustomVectorLayerItem(
+        layer_id=layer_id,
+        name=body.name,
+        category=body.category,
+        feature_count=len(features),
+        geometry_types=sorted(list(geom_types)),
+        bbox=total_bbox,
+        style_config=body.style_config,
+        file_size_bytes=file_size,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+@router.get("/custom-vectors/{layer_id}", response_model=CustomVectorLayerDetailOut, summary="获取指定自定义矢量的完整内容")
+def get_custom_vector_endpoint(layer_id: str, db_url: str | None = Depends(get_db_url)) -> CustomVectorLayerDetailOut:
+    from ...db.schema import get_db_connection
+    conn = get_db_connection(db_url)
+    row = conn.execute(
+        "SELECT * FROM custom_vector_layers WHERE layer_id = ?",
+        (layer_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="指定的矢量图层不存在")
+
+    file_p = Path(row["file_path"])
+    if not file_p.exists():
+        raise HTTPException(status_code=404, detail="图层实体文件已丢失")
+
+    geojson_data = json.loads(file_p.read_text(encoding="utf-8"))
+
+    return CustomVectorLayerDetailOut(
+        layer_id=row["layer_id"],
+        name=row["name"],
+        category=row["category"],
+        feature_count=row["feature_count"],
+        geometry_types=json.loads(row["geometry_types"] or "[]"),
+        bbox=json.loads(row["bbox_json"]) if row["bbox_json"] else None,
+        style_config=json.loads(row["style_json"] or "{}"),
+        file_size_bytes=row["file_size_bytes"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        geojson=geojson_data,
+    )
+
+
+@router.delete("/custom-vectors/{layer_id}", summary="删除自定义矢量图层")
+def delete_custom_vector_endpoint(layer_id: str, db_url: str | None = Depends(get_db_url)):
+    from ...db.schema import get_db_connection
+    conn = get_db_connection(db_url)
+    row = conn.execute(
+        "SELECT file_path FROM custom_vector_layers WHERE layer_id = ?",
+        (layer_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="图层不存在")
+
+    file_p = Path(row["file_path"])
+    with conn:
+        conn.execute("DELETE FROM custom_vector_layers WHERE layer_id = ?", (layer_id,))
+
+    if file_p.exists():
+        try:
+            file_p.unlink()
+        except OSError:
+            pass
+
+    return {"status": "ok", "deleted_layer_id": layer_id}
+
+
+@router.post("/vector/export-shapefile", summary="将 GeoJSON 转换为 ESRI Shapefile 并以 zip 打包下载")
+def export_shapefile_endpoint(
+    body: VectorExportShapefileRequest,
+    background_tasks: BackgroundTasks,
+):
+    import re
+    import tempfile
+    import shutil
+    import zipfile
+    import geopandas as gpd
+    from fastapi.responses import FileResponse
+
+    features = body.geojson.get("features", [])
+    if not features:
+        raise HTTPException(status_code=400, detail="GeoJSON 中没有要素数据")
+
+    temp_dir = Path(tempfile.mkdtemp(prefix="shp_export_"))
+    clean_stem = re.sub(r'[\\/*?:"<>|]', "_", body.name.replace(".shp", "").replace(".zip", "").strip()) or "layer"
+    shp_path = temp_dir / f"{clean_stem}.shp"
+
+    try:
+        gdf = gpd.GeoDataFrame.from_features(features, crs="EPSG:4326")
+        gdf.to_file(shp_path, driver="ESRI Shapefile", encoding="utf-8")
+
+        zip_path = temp_dir / f"{clean_stem}.zip"
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for f in temp_dir.iterdir():
+                if f != zip_path and f.is_file():
+                    zf.write(f, arcname=f.name)
+
+        background_tasks.add_task(shutil.rmtree, temp_dir, ignore_errors=True)
+
+        return FileResponse(
+            path=str(zip_path),
+            filename=f"{clean_stem}.zip",
+            media_type="application/zip",
+        )
+    except Exception as exc:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"Shapefile 打包导出失败: {exc}")

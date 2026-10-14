@@ -5,7 +5,6 @@ import {
   Empty,
   Input,
   Modal,
-  Popover,
   Radio,
   Space,
   Spin,
@@ -13,8 +12,12 @@ import {
   Tooltip,
   Typography,
   Upload,
+  Dropdown,
+  ColorPicker,
+  Popconfirm,
   message,
 } from "antd";
+import type { MenuProps } from "antd";
 import {
   AimOutlined,
   ClearOutlined,
@@ -24,11 +27,30 @@ import {
   PlusOutlined,
   DeleteOutlined,
   UploadOutlined,
+  BgColorsOutlined,
+  TableOutlined,
+  EditOutlined,
+  DownloadOutlined,
+  CloudUploadOutlined,
+  MoreOutlined,
+  DownOutlined,
+  UpOutlined,
+  DatabaseOutlined,
 } from "@ant-design/icons";
 import type { CSSProperties } from "react";
-import { endpoints, type ParsedVectorLayerOut, type TempMapLayer } from "../../shared/api";
+import {
+  endpoints,
+  type ParsedVectorLayerOut,
+  type TempMapLayer,
+  type LayerSymbology,
+  type CustomVectorLayerItem,
+} from "../../shared/api";
 import { ServerFileBrowserModal } from "../../shared/ui/ServerFileBrowserModal";
 import { normalizeUserPath } from "../../shared/lib/platform";
+import { GIS_PALETTE } from "./symbologyHelper";
+import { LayerSymbologyModal } from "./LayerSymbologyModal";
+import { exportGeoJsonFile, exportShapefileZipFile } from "./exportHelper";
+import { VectorIngestModal } from "./VectorIngestModal";
 
 export const LayersIcon = ({ size = 15, color = "#38bdf8" }: { size?: number; color?: string }) => (
   <span role="img" aria-label="layers" className="anticon" style={{ display: "inline-flex", alignItems: "center" }}>
@@ -42,29 +64,22 @@ export const LayersIcon = ({ size = 15, color = "#38bdf8" }: { size?: number; co
 
 const { Text } = Typography;
 
-export const GIS_PALETTE = [
-  { hex: "#00f5d4", name: "荧光青" },
-  { hex: "#fee440", name: "明亮黄" },
-  { hex: "#ff006e", name: "洋红色" },
-  { hex: "#8338ec", name: "电光紫" },
-  { hex: "#3a86ff", name: "皇家蓝" },
-  { hex: "#fb5607", name: "耀眼橙" },
-  { hex: "#70e000", name: "荧光绿" },
-  { hex: "#f15bb5", name: "樱花粉" },
-  { hex: "#00bbf9", name: "天空蓝" },
-  { hex: "#ffbe0b", name: "琥珀金" },
-  { hex: "#ffffff", name: "纯白色" },
-  { hex: "#e2e8f0", name: "银灰色" },
-];
+export { GIS_PALETTE };
 
 interface TemporaryLayersPanelProps {
   layers: TempMapLayer[];
   onToggleVisibility: (id: string, visible: boolean) => void;
   onChangeColor: (id: string, color: string) => void;
+  onUpdateSymbology?: (id: string, symbology: LayerSymbology) => void;
+  onOpenAttributeTable?: (id: string) => void;
+  onToggleEdit?: (id: string) => void;
+  editingLayerId?: string | null;
   onRemoveLayer: (id: string) => void;
   onClearAll: () => void;
   onZoomToLayer: (layer: TempMapLayer) => void;
   onAddLayer: (layer: TempMapLayer) => void;
+  onExportShapefile?: (layer: TempMapLayer) => void;
+  onIngestLayer?: (layer: TempMapLayer) => void;
   onClose: () => void;
 }
 
@@ -72,13 +87,21 @@ export function TemporaryLayersPanel({
   layers,
   onToggleVisibility,
   onChangeColor,
+  onUpdateSymbology,
+  onOpenAttributeTable,
+  onToggleEdit,
+  editingLayerId,
   onRemoveLayer,
   onClearAll,
   onZoomToLayer,
   onAddLayer,
+  onExportShapefile,
+  onIngestLayer,
   onClose,
 }: TemporaryLayersPanelProps) {
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [symbologyTargetLayer, setSymbologyTargetLayer] = useState<TempMapLayer | null>(null);
+  const [ingestTargetLayer, setIngestTargetLayer] = useState<TempMapLayer | null>(null);
 
   return (
     <div style={PANEL_CONTAINER}>
@@ -113,7 +136,7 @@ export function TemporaryLayersPanel({
               />
             </Tooltip>
           )}
-          <Tooltip title="收起(不删除)" placement="bottom">
+          <Tooltip title="收起面板" placement="bottom">
             <Button
               type="text"
               size="small"
@@ -145,8 +168,36 @@ export function TemporaryLayersPanel({
               layer={layer}
               onToggleVisibility={onToggleVisibility}
               onChangeColor={onChangeColor}
+              onOpenSymbology={() => setSymbologyTargetLayer(layer)}
+              onOpenAttributeTable={onOpenAttributeTable}
+              onToggleEdit={onToggleEdit}
+              isEditing={editingLayerId === layer.id}
               onRemoveLayer={onRemoveLayer}
               onZoomToLayer={onZoomToLayer}
+              onExportGeoJson={() => {
+                exportGeoJsonFile(layer);
+                message.success(`已导出 ${layer.name}.geojson`);
+              }}
+              onExportShapefile={async () => {
+                if (onExportShapefile) {
+                  onExportShapefile(layer);
+                  return;
+                }
+                try {
+                  message.loading({ content: `正在服务端打包 Shapefile (${layer.name})...`, key: `shp_${layer.id}` });
+                  await exportShapefileZipFile(layer);
+                  message.success({ content: `已成功导出 ${layer.name}.zip`, key: `shp_${layer.id}` });
+                } catch (err: any) {
+                  message.error({ content: err.message || "导出 Shapefile 失败", key: `shp_${layer.id}` });
+                }
+              }}
+              onIngestLayer={() => {
+                if (onIngestLayer) {
+                  onIngestLayer(layer);
+                } else {
+                  setIngestTargetLayer(layer);
+                }
+              }}
             />
           ))
         )}
@@ -158,7 +209,6 @@ export function TemporaryLayersPanel({
           type="primary"
           icon={<PlusOutlined />}
           size="small"
-          block
           style={ADD_BUTTON}
           onClick={() => setImportModalOpen(true)}
         >
@@ -178,6 +228,32 @@ export function TemporaryLayersPanel({
           }}
         />
       )}
+
+      {/* 符号化配置弹窗 */}
+      {symbologyTargetLayer && (
+        <LayerSymbologyModal
+          open={Boolean(symbologyTargetLayer)}
+          layer={symbologyTargetLayer}
+          onClose={() => setSymbologyTargetLayer(null)}
+          onApply={(newSym) => {
+            onUpdateSymbology?.(symbologyTargetLayer.id, newSym);
+            setSymbologyTargetLayer(null);
+            message.success("已更新图层符号化样式");
+          }}
+        />
+      )}
+
+      {/* 业务沉淀向导弹窗 */}
+      {ingestTargetLayer && (
+        <VectorIngestModal
+          open={Boolean(ingestTargetLayer)}
+          layer={ingestTargetLayer}
+          onClose={() => setIngestTargetLayer(null)}
+          onSuccess={() => {
+            setIngestTargetLayer(null);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -186,16 +262,30 @@ function LayerItemRow({
   layer,
   onToggleVisibility,
   onChangeColor,
+  onOpenSymbology,
+  onOpenAttributeTable,
+  onToggleEdit,
+  isEditing,
   onRemoveLayer,
   onZoomToLayer,
+  onExportGeoJson,
+  onExportShapefile,
+  onIngestLayer,
 }: {
   layer: TempMapLayer;
   onToggleVisibility: (id: string, visible: boolean) => void;
   onChangeColor: (id: string, color: string) => void;
+  onOpenSymbology: () => void;
+  onOpenAttributeTable?: (id: string) => void;
+  onToggleEdit?: (id: string) => void;
+  isEditing?: boolean;
   onRemoveLayer: (id: string) => void;
   onZoomToLayer: (layer: TempMapLayer) => void;
+  onExportGeoJson: () => void;
+  onExportShapefile: () => void;
+  onIngestLayer: () => void;
 }) {
-  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(false);
 
   const geomLabel = (layer.geometryTypes || []).map((t) => {
     if (t.includes("Point")) return "点";
@@ -204,85 +294,190 @@ function LayerItemRow({
     return t;
   }).join("/");
 
-  const colorPickerContent = (
-    <div style={PALETTE_GRID}>
-      {GIS_PALETTE.map((p) => (
-        <Tooltip key={p.hex} title={`${p.name} (${p.hex})`} placement="top">
-          <button
-            type="button"
-            style={{
-              ...COLOR_SWATCH,
-              backgroundColor: p.hex,
-              boxShadow: layer.color.toLowerCase() === p.hex.toLowerCase()
-                ? "0 0 0 2px #fff, 0 0 0 4px #38bdf8"
-                : "none",
-            }}
-            onClick={() => {
-              onChangeColor(layer.id, p.hex);
-              setPopoverOpen(false);
-            }}
-          />
-        </Tooltip>
-      ))}
-    </div>
-  );
+  const isCategorized =
+    layer.symbology?.mode === "categorized" &&
+    layer.symbology.categories &&
+    layer.symbology.categories.length > 0;
+
+  const presetColors = [{ label: "GIS 推荐色", colors: GIS_PALETTE.map((p) => p.hex) }];
+
+  const moreMenuItems: MenuProps["items"] = [
+    {
+      key: "symbology",
+      icon: <BgColorsOutlined />,
+      label: "样式配置",
+      onClick: onOpenSymbology,
+    },
+    {
+      key: "attribute_table",
+      icon: <TableOutlined />,
+      label: "属性表",
+      onClick: () => onOpenAttributeTable?.(layer.id),
+    },
+    {
+      type: "divider",
+    },
+    {
+      key: "export_geojson",
+      icon: <DownloadOutlined />,
+      label: "导出为 GeoJSON",
+      onClick: onExportGeoJson,
+    },
+    {
+      key: "export_shp",
+      icon: <DownloadOutlined />,
+      label: "导出为 shp(.zip)",
+      onClick: onExportShapefile,
+    },
+    {
+      type: "divider",
+    },
+    {
+      key: "ingest",
+      icon: <CloudUploadOutlined style={{ color: "#38bdf8" }} />,
+      label: "存入服务器数据库",
+      onClick: onIngestLayer,
+    },
+    {
+      type: "divider",
+    },
+    {
+      key: "delete",
+      icon: <DeleteOutlined style={{ color: "#f43f5e" }} />,
+      danger: true,
+      label: "删除图层",
+      onClick: () => onRemoveLayer(layer.id),
+    },
+  ];
 
   return (
-    <div style={LAYER_ROW_BOX}>
-      <Checkbox
-        checked={layer.visible}
-        onChange={(e) => onToggleVisibility(layer.id, e.target.checked)}
-        style={{ marginRight: 6 }}
-      />
-
-      <Popover
-        content={colorPickerContent}
-        title={<span style={{ fontSize: 12 }}>选择图层颜色</span>}
-        trigger="click"
-        open={popoverOpen}
-        onOpenChange={setPopoverOpen}
-        placement="bottomLeft"
-      >
-        <button
-          type="button"
-          title="点击改色"
-          style={{
-            ...COLOR_PREVIEW_BTN,
-            backgroundColor: layer.color,
-          }}
+    <div style={{ ...LAYER_ROW_BOX, flexDirection: "column", alignItems: "stretch", gap: 4 }}>
+      <div style={{ display: "flex", alignItems: "center", width: "100%" }}>
+        <Checkbox
+          checked={layer.visible}
+          onChange={(e) => onToggleVisibility(layer.id, e.target.checked)}
+          style={{ marginRight: 6 }}
         />
-      </Popover>
 
-      <div style={LAYER_INFO_BOX}>
-        <div style={LAYER_NAME_LINE} title={layer.name}>
-          {layer.name}
+        {/* 现代圆形取色盘 */}
+        <ColorPicker
+          size="small"
+          value={layer.color}
+          presets={presetColors}
+          onChangeComplete={(c) => onChangeColor(layer.id, c.toHexString())}
+          style={{ marginRight: 6 }}
+        />
+
+        <div style={LAYER_INFO_BOX}>
+          <div style={LAYER_NAME_LINE} title={layer.name}>
+            {layer.name}
+          </div>
+          <div style={LAYER_META_LINE}>
+            <span style={META_BADGE}>{geomLabel || "要素"}</span>
+            <span>{layer.featureCount} 项</span>
+            {isCategorized && (
+              <Tag
+                color="blue"
+                style={{
+                  fontSize: 10,
+                  height: 16,
+                  lineHeight: "14px",
+                  padding: "0 4px",
+                  margin: 0,
+                  cursor: "pointer",
+                }}
+                onClick={() => setLegendOpen((v) => !v)}
+              >
+                分类: {layer.symbology?.field} {legendOpen ? <UpOutlined /> : <DownOutlined />}
+              </Tag>
+            )}
+          </div>
         </div>
-        <div style={LAYER_META_LINE}>
-          <span style={META_BADGE}>{geomLabel || "要素"}</span>
-          <span>{layer.featureCount} 项</span>
-        </div>
+
+        {/* 工具操作栏: 仅保留 绘制、聚焦、三点 */}
+        <Space size={2}>
+          <Tooltip title={isEditing ? "退出绘制" : "绘制"} placement="bottom">
+            <Button
+              type="text"
+              size="small"
+              icon={<EditOutlined style={{ color: isEditing ? "#38bdf8" : undefined }} />}
+              style={{
+                ...SMALL_ICON_BTN,
+                background: isEditing ? "rgba(56, 189, 248, 0.2)" : undefined,
+              }}
+              onClick={() => onToggleEdit?.(layer.id)}
+            />
+          </Tooltip>
+
+          <Tooltip title="聚焦" placement="bottom">
+            <Button
+              type="text"
+              size="small"
+              icon={<AimOutlined />}
+              style={SMALL_ICON_BTN}
+              onClick={() => onZoomToLayer(layer)}
+            />
+          </Tooltip>
+
+          <Dropdown menu={{ items: moreMenuItems }} trigger={["click"]} placement="bottomRight">
+            <Button
+              type="text"
+              size="small"
+              icon={<MoreOutlined />}
+              style={SMALL_ICON_BTN}
+            />
+          </Dropdown>
+        </Space>
       </div>
 
-      <Space size={2}>
-        <Tooltip title="聚焦" placement="bottom">
-          <Button
-            type="text"
-            size="small"
-            icon={<AimOutlined />}
-            style={SMALL_ICON_BTN}
-            onClick={() => onZoomToLayer(layer)}
-          />
-        </Tooltip>
-        <Tooltip title="删除" placement="bottom">
-          <Button
-            type="text"
-            size="small"
-            icon={<DeleteOutlined />}
-            style={{ ...SMALL_ICON_BTN, color: "#f43f5e" }}
-            onClick={() => onRemoveLayer(layer.id)}
-          />
-        </Tooltip>
-      </Space>
+      {/* 分类图例折叠块 */}
+      {isCategorized && legendOpen && (
+        <div
+          style={{
+            marginTop: 4,
+            padding: "4px 8px",
+            background: "rgba(0, 0, 0, 0.2)",
+            borderRadius: 4,
+            display: "flex",
+            flexDirection: "column",
+            gap: 3,
+            maxHeight: 120,
+            overflowY: "auto",
+          }}
+        >
+          {layer.symbology?.categories?.map((cat) => (
+            <div
+              key={cat.value}
+              style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11 }}
+            >
+              <Space size={4} style={{ overflow: "hidden", minWidth: 0 }}>
+                <span
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: "50%",
+                    backgroundColor: cat.color,
+                    flexShrink: 0,
+                    display: "inline-block",
+                  }}
+                />
+                <span
+                  style={{
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    color: "var(--glass-muted, #94a3b8)",
+                  }}
+                  title={cat.label || cat.value}
+                >
+                  {cat.label || cat.value}
+                </span>
+              </Space>
+              <span style={{ color: "var(--glass-muted, #64748b)", fontSize: 10 }}>{cat.count}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -298,10 +493,12 @@ function ImportLayerModal({
   onClose: () => void;
   onSuccess: (layer: TempMapLayer) => void;
 }) {
-  const [mode, setMode] = useState<"server" | "upload">("server");
+  const [mode, setMode] = useState<"server" | "upload" | "library">("server");
   const [serverPath, setServerPath] = useState("");
   const [browserOpen, setBrowserOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [libraryItems, setLibraryItems] = useState<CustomVectorLayerItem[]>([]);
+  const [libraryLoading, setLibraryLoading] = useState(false);
 
   // 轮转选取下一个推荐的对比色
   const pickNextColor = (): string => {
@@ -311,6 +508,18 @@ function ImportLayerModal({
       }
     }
     return GIS_PALETTE[existingColors.length % GIS_PALETTE.length].hex;
+  };
+
+  const fetchLibrary = async () => {
+    setLibraryLoading(true);
+    try {
+      const items = await endpoints.listCustomVectorLayers();
+      setLibraryItems(items || []);
+    } catch {
+      // 资产库为空或请求失败
+    } finally {
+      setLibraryLoading(false);
+    }
   };
 
   const handleParseServer = async () => {
@@ -370,32 +579,79 @@ function ImportLayerModal({
     }
   };
 
+  const handleLoadFromLibrary = async (item: CustomVectorLayerItem) => {
+    setLoading(true);
+    try {
+      const detail = await endpoints.getCustomVectorLayer(item.layer_id);
+      const chosenColor = pickNextColor();
+      const newLayer: TempMapLayer = {
+        id: `temp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: detail.name,
+        visible: true,
+        color: chosenColor,
+        featureCount: detail.feature_count,
+        geometryTypes: detail.geometry_types,
+        sourceCrs: detail.source_crs,
+        bbox: detail.bbox,
+        geojson: detail.geojson,
+        symbology: detail.style_config as LayerSymbology,
+      };
+      message.success(`已从资产库载入 [${detail.name}]`);
+      onSuccess(newLayer);
+    } catch (err: any) {
+      message.error(err.message || "从资产库载入图层失败");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDeleteFromLibrary = async (id: string) => {
+    try {
+      await endpoints.deleteCustomVectorLayer(id);
+      message.success("已从资产库删除该图层");
+      fetchLibrary();
+    } catch (err: any) {
+      message.error(err.message || "删除资产失败");
+    }
+  };
+
   return (
     <Modal
       open={open}
-      title="导入临时图层"
+      title="导入图层"
       onCancel={onClose}
       footer={null}
       destroyOnClose
-      width={400}
+      width={mode === "library" ? 480 : 420}
     >
-      <div style={{ marginBottom: 16 }}>
-        <Text type="secondary" style={{ fontSize: 13 }}>
-          数据仅临时渲染，不存入数据库。
+      <div style={{ marginBottom: 12 }}>
+        <Text type="secondary" style={{ fontSize: 11 }}>
+          {mode === "library"
+            ? "从服务器数据库历史存档中快速调取图层。"
+            : "从「服务端主机」、「本地主机」或「服务端数据库」导入。"}
         </Text>
       </div>
 
       <Radio.Group
         value={mode}
-        onChange={(e) => setMode(e.target.value)}
+        onChange={(e) => {
+          const next = e.target.value;
+          setMode(next);
+          if (next === "library") {
+            fetchLibrary();
+          }
+        }}
         buttonStyle="solid"
         style={{ marginBottom: 16, width: "100%", display: "flex" }}
       >
         <Radio.Button value="server" style={{ flex: 1, textAlign: "center" }}>
-          <FolderOpenOutlined /> 服务器端
+          <FolderOpenOutlined /> 服务端
         </Radio.Button>
         <Radio.Button value="upload" style={{ flex: 1, textAlign: "center" }}>
           <UploadOutlined /> 本地
+        </Radio.Button>
+        <Radio.Button value="library" style={{ flex: 1, textAlign: "center" }}>
+          <DatabaseOutlined /> 数据库
         </Radio.Button>
       </Radio.Group>
 
@@ -404,7 +660,7 @@ function ImportLayerModal({
           <Input.Group compact style={{ display: "flex" }}>
             <Input
               style={{ flex: 1 }}
-              placeholder="输入或粘贴"
+              placeholder="输入/粘贴 .shp .gpkg .geojson .kml .kmz ..."
               value={serverPath}
               onChange={(e) => {
                 const val = e.target.value;
@@ -435,7 +691,7 @@ function ImportLayerModal({
             加载
           </Button>
         </Space>
-      ) : (
+      ) : mode === "upload" ? (
         <div>
           <Upload.Dragger
             name="file"
@@ -465,6 +721,72 @@ function ImportLayerModal({
               </>
             )}
           </Upload.Dragger>
+        </div>
+      ) : (
+        <div style={{ maxHeight: 320, overflowY: "auto" }}>
+          {libraryLoading ? (
+            <div style={{ textAlign: "center", padding: 24 }}>
+              <Spin tip="正在拉取通用矢量资产库..." />
+            </div>
+          ) : libraryItems.length === 0 ? (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={<span style={{ fontSize: 12 }}>暂无存储</span>}
+            />
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {libraryItems.map((item) => (
+                <div
+                  key={item.layer_id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "8px 12px",
+                    borderRadius: 8,
+                    background: "rgba(255, 255, 255, 0.04)",
+                    border: "1px solid rgba(255, 255, 255, 0.08)",
+                  }}
+                >
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <span style={{ fontWeight: 600, fontSize: 13 }}>{item.name}</span>
+                      <Tag color="cyan" style={{ fontSize: 10, margin: 0 }}>{item.category || "通用"}</Tag>
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--glass-muted, #94a3b8)", marginTop: 2, display: "flex", gap: 8 }}>
+                      <span>{item.geometry_types?.join("/") || "要素"}</span>
+                      <span>{item.feature_count} 要素</span>
+                      <span>{item.created_at?.slice(0, 10)}</span>
+                    </div>
+                  </div>
+                  <Space size={4}>
+                    <Button
+                      type="primary"
+                      size="small"
+                      loading={loading}
+                      onClick={() => handleLoadFromLibrary(item)}
+                    >
+                      载入
+                    </Button>
+                    <Popconfirm
+                      title="确定从资产库删除该图层？"
+                      onConfirm={() => handleDeleteFromLibrary(item.layer_id)}
+                      okText="删除"
+                      cancelText="取消"
+                      okButtonProps={{ danger: true }}
+                    >
+                      <Button
+                        type="text"
+                        size="small"
+                        danger
+                        icon={<DeleteOutlined />}
+                      />
+                    </Popconfirm>
+                  </Space>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -552,16 +874,6 @@ const LAYER_ROW_BOX: CSSProperties = {
   gap: 6,
 };
 
-const COLOR_PREVIEW_BTN: CSSProperties = {
-  width: 14,
-  height: 14,
-  borderRadius: 4,
-  border: "1px solid rgba(255, 255, 255, 0.6)",
-  cursor: "pointer",
-  padding: 0,
-  flexShrink: 0,
-};
-
 const LAYER_INFO_BOX: CSSProperties = {
   flex: 1,
   minWidth: 0,
@@ -602,31 +914,17 @@ const SMALL_ICON_BTN: CSSProperties = {
 };
 
 const FOOTER_ROW: CSSProperties = {
-  paddingTop: 4,
+  paddingTop: 6,
+  display: "flex",
+  justifyContent: "center",
 };
 
 const ADD_BUTTON: CSSProperties = {
-  borderRadius: 8,
+  borderRadius: 14,
   fontWeight: 500,
-  height: 28,
+  height: 26,
+  padding: "0 18px",
   fontSize: 12,
   background: "linear-gradient(135deg, #0284c7 0%, #0369a1 100%)",
   border: "none",
-};
-
-const PALETTE_GRID: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(4, 1fr)",
-  gap: 8,
-  padding: 4,
-};
-
-const COLOR_SWATCH: CSSProperties = {
-  width: 24,
-  height: 24,
-  borderRadius: 6,
-  border: "none",
-  cursor: "pointer",
-  outline: "none",
-  transition: "transform 0.15s ease",
 };

@@ -808,6 +808,22 @@ export interface ParsedVectorLayerOut {
   warnings?: string[];
 }
 
+export interface CategorizedRule {
+  value: string;
+  color: string;
+  label?: string;
+  count: number;
+}
+
+export interface LayerSymbology {
+  mode: "single" | "categorized";
+  field?: string;
+  categories?: CategorizedRule[];
+  defaultColor?: string;
+  opacity?: number;
+  lineWidth?: number;
+}
+
 export interface TempMapLayer {
   id: string;
   name: string;
@@ -818,6 +834,25 @@ export interface TempMapLayer {
   geometryTypes: string[];
   sourceCrs?: string | null;
   bbox?: [number, number, number, number] | null;
+  geojson: any;
+  symbology?: LayerSymbology;
+}
+
+export interface CustomVectorLayerItem {
+  layer_id: string;
+  name: string;
+  category: string;
+  feature_count: number;
+  geometry_types: string[];
+  bbox?: [number, number, number, number] | null;
+  source_crs?: string | null;
+  style_config: LayerSymbology | Record<string, any>;
+  file_size_bytes?: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomVectorLayerDetailOut extends CustomVectorLayerItem {
   geojson: any;
 }
 
