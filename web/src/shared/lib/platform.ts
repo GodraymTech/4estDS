@@ -13,3 +13,32 @@ export function currentPlatform(): Platform {
 
 export const isDesktop = (): boolean => currentPlatform() === "desktop";
 export const isWeb = (): boolean => currentPlatform() === "web";
+
+/**
+ * 将用户输入的路径字符串（Windows 格式、引号包裹、file:// 前缀）规范化为 WSL / Linux 路径。
+ * 示例:
+ *   "C:\Users\ray\Desktop\test.shp" -> "/mnt/c/Users/ray/Desktop/test.shp"
+ *   'D:/data/forest.geojson' -> "/mnt/d/data/forest.geojson"
+ *   '/home/ray/data.shp' -> "/home/ray/data.shp"
+ */
+export function normalizeUserPath(raw: string): string {
+  let val = (raw || "").trim();
+  if (val.startsWith("file://")) {
+    val = val.slice(7);
+  }
+  if (
+    (val.startsWith('"') && val.endsWith('"')) ||
+    (val.startsWith("'") && val.endsWith("'")) ||
+    (val.startsWith("“") && val.endsWith("”")) ||
+    (val.startsWith("‘") && val.endsWith("’"))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  const winMatch = val.match(/^([a-zA-Z]):[/\\](.*)$/);
+  if (winMatch) {
+    const drive = winMatch[1].toLowerCase();
+    const rest = winMatch[2].replace(/\\/g, "/");
+    return `/mnt/${drive}/${rest}`;
+  }
+  return val.replace(/\\/g, "/");
+}

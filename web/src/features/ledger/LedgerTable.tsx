@@ -38,12 +38,14 @@ import {
     InfoCircleOutlined,
     ReloadOutlined,
     SyncOutlined,
+    UploadOutlined,
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { endpoints, queryKeys, type ArtifactNode, type AssetRow } from "../../shared/api";
 import { env } from "../../shared/config/env";
 import { formatAreaLedgerValue } from "../../entities/effective-area";
 import { ServerFileBrowserModal } from "../../shared/ui/ServerFileBrowserModal";
+import { ImportVectorModal } from "./ImportVectorModal";
 
 const { Text } = Typography;
 
@@ -74,6 +76,8 @@ export function LedgerTable() {
     const lastInspectedPath = useRef("");
     const [sortList, setSortList] = useState<Array<{ columnKey: string; order: "ascend" | "descend" }>>([]);
     const [serverFileBrowserOpen, setServerFileBrowserOpen] = useState(false);
+    const [importVectorTarget, setImportVectorTarget] = useState<AssetRow | null>(null);
+    const [vectorBrowserOpen, setVectorBrowserOpen] = useState(false);
 
     // 本地最近使用的 TIFF 路径记忆
     const [recentPaths, setRecentPaths] = useState<string[]>(() => {
@@ -588,7 +592,7 @@ export function LedgerTable() {
             dataIndex: "run_id",
             key: "run_id",
             width: 95,
-            render: (v?: string | null) => (v ? <Text code>{v}</Text> : ""),
+            render: (v?: string | null) => (v ? <Text code>{v}</Text> : <Text type="secondary">-</Text>),
         },
         {
             title: "运行次数",
@@ -597,7 +601,9 @@ export function LedgerTable() {
             width: 75,
             render: (value: number | undefined, row) => {
                 const count = value ?? 0;
-                if (!count || !row.phase_id || !row.tiff_id || row.file_exists === false) return count;
+                if (!count || !row.phase_id || !row.tiff_id || row.file_exists === false) {
+                    return count ? count.toLocaleString() : <Text type="secondary">-</Text>;
+                }
                 return (
                     <Button
                         type="link"
@@ -679,7 +685,7 @@ export function LedgerTable() {
         {
             title: "操作",
             key: "actions",
-            width: 100,
+            width: 125,
             render: (_: unknown, row) => (
                 <Space size={6}>
                     <Tooltip title={row.file_exists === false ? "原始文件不存在，不可查看" : "查看地图"}>
@@ -693,6 +699,15 @@ export function LedgerTable() {
                     </Tooltip>
                     <Tooltip title="编辑元信息">
                         <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(row)} />
+                    </Tooltip>
+                    <Tooltip title="导入外源检测框">
+                        <Button
+                            type="link"
+                            size="small"
+                            icon={<UploadOutlined />}
+                            disabled={!row.tiff_id || !row.phase_id}
+                            onClick={() => setImportVectorTarget(row)}
+                        />
                     </Tooltip>
                     {row.tiff_id && row.phase_id ? (
                         <Popconfirm
@@ -894,6 +909,9 @@ export function LedgerTable() {
     }
 
     function inferenceStatusCell(row: AssetRow) {
+        if (!row.status || row.status === "") {
+            return <Text type="secondary">-</Text>;
+        }
         if (row.status === "未检测") {
             return (
                 <Button type="link" size="small" disabled={!row.source_path} onClick={() => navigate(taskInferPath(row))}>
@@ -1035,7 +1053,7 @@ export function LedgerTable() {
                 onOk={submitModal}
                 confirmLoading={createTiff.isPending || patchTract.isPending || patchTiff.isPending}
                 okButtonProps={{ disabled: convertCog.isPending }}
-                width={760}
+                width={600}
                 destroyOnHidden
             >
                 <Form form={form} layout="vertical">
@@ -1056,7 +1074,7 @@ export function LedgerTable() {
                                 >
                                     <AutoComplete
                                         options={pathOptions}
-                                        placeholder="输入、粘贴或从历史记录中选择 TIFF 路径"
+                                        placeholder=""
                                         disabled={inspect.isPending}
                                         filterOption={(inputValue, option) => {
                                             const v = (option as { value?: string })?.value;
@@ -1069,7 +1087,7 @@ export function LedgerTable() {
                                             inspect.mutate({ input_path: val });
                                         }}
                                     >
-                                        <Input placeholder="输入、粘贴或从历史记录中选择 TIFF 路径" />
+                                        <Input placeholder="" />
                                     </AutoComplete>
                                 </Form.Item>
                                 <div style={{ marginTop: 29 }}>
@@ -1148,7 +1166,7 @@ export function LedgerTable() {
                             </AutoComplete>
                         </Form.Item>
                         <Form.Item name="phase_id" label="时相">
-                            <Input placeholder="自动（可自定义:20260101）" />
+                            <Input placeholder="自动 (格式:20260101)" />
                         </Form.Item>
                         <Form.Item name="image_name" label="影像名">
                             <Input placeholder="默认当前文件名" />
@@ -1158,6 +1176,23 @@ export function LedgerTable() {
                                 <Input placeholder="追加到路径版本" />
                             </Form.Item>
                         ) : null}
+                    </div>
+                    <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 8 }}>
+                        <Form.Item
+                            name="vector_path"
+                            label="(可选) 导入外源检测框"
+                            style={{ flex: 1, marginBottom: 8 }}
+                        >
+                            <Input placeholder=".shp / .zip / .geojson / .gpkg" />
+                        </Form.Item>
+                        <div style={{ marginTop: 29 }}>
+                            <Button
+                                icon={<FolderOpenOutlined />}
+                                onClick={() => setVectorBrowserOpen(true)}
+                            >
+                                选择
+                            </Button>
+                        </div>
                     </div>
                 </Form>
             </Modal>
@@ -1173,6 +1208,25 @@ export function LedgerTable() {
                 selectType="file"
                 title="选择服务端.tif图像"
                 defaultPath={form.getFieldValue("input_path")}
+            />
+            <ImportVectorModal
+                open={Boolean(importVectorTarget)}
+                row={importVectorTarget}
+                onClose={() => setImportVectorTarget(null)}
+                onSuccess={() => {
+                    assets.refetch();
+                }}
+            />
+            <ServerFileBrowserModal
+                open={vectorBrowserOpen}
+                onClose={() => setVectorBrowserOpen(false)}
+                onSelect={(path) => {
+                    form.setFieldsValue({ vector_path: path });
+                    setVectorBrowserOpen(false);
+                }}
+                selectType="file"
+                title="选择场外矢量文件 (.shp, .zip, .geojson, .gpkg, .kmz)"
+                defaultPath={form.getFieldValue("vector_path") || form.getFieldValue("input_path")}
             />
         </Space>
     );
@@ -1408,7 +1462,7 @@ function TreeLeaf({
     return (
         <Space size={8} wrap>
             <Text>{row.image_name || row.tiff_id || "未知影像"}</Text>
-            {statusTag(row.status)}
+            {row.status ? statusTag(row.status) : null}
             {row.run_id ? <Text code>{row.run_id}</Text> : null}
             {row.observation_count ? (
                 <Button

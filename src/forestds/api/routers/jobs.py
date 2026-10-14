@@ -438,10 +438,10 @@ def stop_worker(db_url: str | None = Depends(get_db_url)) -> WorkerStopOut:
 
 
 @router.get("/{job_id}/artifacts", response_model=ArtifactTreeOut, summary="读取运行成果目录树")
-def get_artifacts(job_id: str) -> ArtifactTreeOut:
+def get_artifacts(job_id: str, db_url: str | None = Depends(get_db_url)) -> ArtifactTreeOut:
     from ... import paths
 
-    run_dir = paths.find_run_dir(job_id, "infer")
+    run_dir = paths.find_run_dir(job_id, "infer", db_url=db_url)
     if run_dir is None:
         return ArtifactTreeOut(run_id=job_id, available=False)
     return ArtifactTreeOut(
@@ -453,8 +453,8 @@ def get_artifacts(job_id: str) -> ArtifactTreeOut:
 
 
 @router.get("/{job_id}/artifacts/file", summary="预览运行成果文件")
-def preview_artifact(job_id: str, path: str = Query(...)) -> Response:
-    root = _require_run_dir(job_id)
+def preview_artifact(job_id: str, path: str = Query(...), db_url: str | None = Depends(get_db_url)) -> Response:
+    root = _require_run_dir(job_id, db_url=db_url)
     target = _safe_artifact_path(root, path)
     if not target.is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
@@ -467,8 +467,8 @@ def preview_artifact(job_id: str, path: str = Query(...)) -> Response:
 
 
 @router.post("/{job_id}/artifacts/export", response_model=ArtifactExportOut, summary="打包选择的运行成果")
-def export_artifacts(job_id: str, body: ArtifactExportRequest) -> ArtifactExportOut:
-    root = _require_run_dir(job_id)
+def export_artifacts(job_id: str, body: ArtifactExportRequest, db_url: str | None = Depends(get_db_url)) -> ArtifactExportOut:
+    root = _require_run_dir(job_id, db_url=db_url)
     selected = body.paths or ["."]
     zip_dir = root / "exports"
     zip_dir.mkdir(exist_ok=True)
@@ -499,8 +499,8 @@ def export_artifacts(job_id: str, body: ArtifactExportRequest) -> ArtifactExport
 
 
 @router.get("/{job_id}/artifacts/download", summary="下载已打包成果")
-def download_artifact(job_id: str, path: str = Query(...)) -> FileResponse:
-    root = _require_run_dir(job_id)
+def download_artifact(job_id: str, path: str = Query(...), db_url: str | None = Depends(get_db_url)) -> FileResponse:
+    root = _require_run_dir(job_id, db_url=db_url)
     target = _safe_artifact_path(root, path)
     if not target.is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
@@ -545,10 +545,10 @@ _TOP_DESCRIPTIONS = {
 }
 
 
-def _require_run_dir(job_id: str) -> Path:
+def _require_run_dir(job_id: str, db_url: str | None = None) -> Path:
     from ... import paths
 
-    run_dir = paths.find_run_dir(job_id, "infer")
+    run_dir = paths.find_run_dir(job_id, "infer", db_url=db_url)
     if run_dir is None:
         raise HTTPException(status_code=404, detail=f"未找到运行成果目录: {job_id}")
     return run_dir

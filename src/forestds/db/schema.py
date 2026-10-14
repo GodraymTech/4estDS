@@ -287,6 +287,62 @@ def checkpoint_wal(url: str | Path | None = None, mode: str = "PASSIVE") -> None
         conn.close()
 
 
+def _backfill_missing_observation_geo_metrics(conn: sqlite3.Connection) -> None:
+    if not _table_exists(conn, "tree_observations") or not _table_exists(conn, "tiffs"):
+        return
+    try:
+        conn.execute(
+            """
+            UPDATE tree_observations
+            SET 
+                crown_width_geo = crown_width_px * (
+                    SELECT tf.gsd FROM tiffs tf 
+                    WHERE tf.tiff_id = tree_observations.tiff_id AND tf.phase_id = tree_observations.phase_id
+                ),
+                crown_height_geo = crown_height_px * (
+                    SELECT tf.gsd FROM tiffs tf 
+                    WHERE tf.tiff_id = tree_observations.tiff_id AND tf.phase_id = tree_observations.phase_id
+                ),
+                crown_area_geo_est = (
+                    crown_width_px * (
+                        SELECT tf.gsd FROM tiffs tf 
+                        WHERE tf.tiff_id = tree_observations.tiff_id AND tf.phase_id = tree_observations.phase_id
+                    )
+                ) * (
+                    crown_height_px * (
+                        SELECT tf.gsd FROM tiffs tf 
+                        WHERE tf.tiff_id = tree_observations.tiff_id AND tf.phase_id = tree_observations.phase_id
+                    )
+                ),
+                crown_area_geo_real = COALESCE(
+                    crown_area_geo_real,
+                    (
+                        crown_width_px * (
+                            SELECT tf.gsd FROM tiffs tf 
+                            WHERE tf.tiff_id = tree_observations.tiff_id AND tf.phase_id = tree_observations.phase_id
+                        )
+                    ) * (
+                        crown_height_px * (
+                            SELECT tf.gsd FROM tiffs tf 
+                            WHERE tf.tiff_id = tree_observations.tiff_id AND tf.phase_id = tree_observations.phase_id
+                        )
+                    )
+                )
+            WHERE crown_width_geo IS NULL 
+              AND crown_width_px IS NOT NULL 
+              AND EXISTS (
+                  SELECT 1 FROM tiffs tf 
+                  WHERE tf.tiff_id = tree_observations.tiff_id 
+                    AND tf.phase_id = tree_observations.phase_id 
+                    AND tf.gsd IS NOT NULL 
+                    AND tf.gsd > 0
+              )
+            """
+        )
+    except Exception:
+        pass
+
+
 def init_db(url: str | None = None) -> Path:
     """创建新数据库表；自动升级旧 schema。"""
     db_path = resolve_db_path(url)
@@ -296,6 +352,7 @@ def init_db(url: str | None = None) -> Path:
         _assert_new_schema(conn)
         for stmt in DDL:
             conn.execute(stmt)
+        _backfill_missing_observation_geo_metrics(conn)
         conn.commit()
     finally:
         conn.close()

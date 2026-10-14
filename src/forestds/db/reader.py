@@ -550,7 +550,7 @@ def list_tiffs(*, url: str | None = None) -> list[dict]:
             "tf.center_geom, tf.crs_epsg, tf.crs_wkt, tf.geotransform, "
             "tf.pixel_width, tf.pixel_height, tf.gsd, tf.footprint_area_hm2, tf.area_hm2, tf.effective_area_hm2, tf.band_count, tf.dtype, tf.nodata, "
             "tf.inference_status, tf.effective_area_hm2 AS tiff_effective_area_hm2, tf.created_at, tf.updated_at, "
-            "tf.active_run_id AS run_id, ar.status AS active_run_status, "
+            "tf.active_run_id AS run_id, ar.status AS active_run_status, ar.task_type AS active_run_task_type, "
             "COALESCE(ar.ended_at, ar.started_at) AS detected_at, "
             "COALESCE(ra.run_count, 0) AS run_count, COALESCE(ra.queued_count, 0) AS queued_count, "
             "COALESCE(ra.running_count, 0) AS running_count, COALESCE(ra.succeeded_count, 0) AS succeeded_count, "
@@ -595,11 +595,21 @@ def list_tiffs(*, url: str | None = None) -> list[dict]:
             for status_name in ("queued", "running", "succeeded", "failed", "canceled")
         }
         item["run_status_counts"] = {key: value for key, value in status_counts.items() if value}
-        status = "已检测" if item.get("active_run_id") else "未检测"
-        if not item.get("active_run_id") and (status_counts["queued"] or status_counts["running"]):
-            status = "检测中"
-        elif not item.get("active_run_id") and status_counts["failed"]:
-            status = "检测失败"
+
+        is_import_run = (item.get("active_run_task_type") == "import")
+        if is_import_run:
+            status = ""
+            item["run_id"] = None
+            item["detected_at"] = None
+            has_detection = False
+        else:
+            status = "已检测" if item.get("active_run_id") else "未检测"
+            if not item.get("active_run_id") and (status_counts["queued"] or status_counts["running"]):
+                status = "检测中"
+            elif not item.get("active_run_id") and status_counts["failed"]:
+                status = "检测失败"
+            has_detection = status == "已检测"
+
         eff_hm2 = item.get("effective_area_hm2") or item.get("area_hm2") or item.get("footprint_area_hm2")
         item.update(
             {
@@ -609,7 +619,7 @@ def list_tiffs(*, url: str | None = None) -> list[dict]:
                 "center_lat": center[1] if center else None,
                 "geo_area": float(eff_hm2) * 10000.0 if eff_hm2 is not None else None,
                 "status": status,
-                "has_detection": status == "已检测",
+                "has_detection": has_detection,
             }
         )
         for geom_key in ("footprint_geom", "boundary_geom", "effective_geom"):

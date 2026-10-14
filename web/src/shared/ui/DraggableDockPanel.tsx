@@ -3,6 +3,7 @@ import {
     useRef,
     useEffect,
     useCallback,
+    useMemo,
     createContext,
     useContext,
     ReactNode,
@@ -63,7 +64,7 @@ export function DockProvider({
 }) {
     const [docks, setDocks] = useState<Record<string, DockCorner>>(initialDocks);
     const panelsRef = useRef<Map<string, PanelInfo>>(new Map());
-    const [, setTick] = useState(0);
+    const [tick, setTick] = useState(0);
     const [isDraggingAny, setIsDraggingAny] = useState(false);
 
     const setDock = useCallback((id: string, corner: DockCorner) => {
@@ -148,21 +149,24 @@ export function DockProvider({
                 };
             }
         },
-        [docks],
+        [docks, tick],
+    );
+
+    const contextValue = useMemo<DockContextType>(
+        () => ({
+            docks,
+            setDock,
+            registerPanel,
+            unregisterPanel,
+            getPlacementStyle,
+            isDraggingAny,
+            setIsDraggingAny,
+        }),
+        [docks, setDock, registerPanel, unregisterPanel, getPlacementStyle, isDraggingAny],
     );
 
     return (
-        <DockContext.Provider
-            value={{
-                docks,
-                setDock,
-                registerPanel,
-                unregisterPanel,
-                getPlacementStyle,
-                isDraggingAny,
-                setIsDraggingAny,
-            }}
-        >
+        <DockContext.Provider value={contextValue}>
             {children}
         </DockContext.Provider>
     );
@@ -199,13 +203,16 @@ export function DraggableDockPanel({
         initTop: 0,
     });
 
+    const ctxRef = useRef(ctx);
+    ctxRef.current = ctx;
+
     // 测量自身高度并向 DockContext 登记，参与同侧防重叠排版
     useEffect(() => {
-        if (!panelRef.current || !ctx) return;
         const el = panelRef.current;
+        if (!el) return;
         const updateHeight = () => {
             if (el.offsetHeight > 0) {
-                ctx.registerPanel(id, el.offsetHeight);
+                ctxRef.current?.registerPanel(id, el.offsetHeight);
             }
         };
         updateHeight();
@@ -213,9 +220,9 @@ export function DraggableDockPanel({
         ro.observe(el);
         return () => {
             ro.disconnect();
-            ctx.unregisterPanel(id);
+            ctxRef.current?.unregisterPanel(id);
         };
-    }, [id, ctx]);
+    }, [id]);
 
     // 开始拖拽
     const handleMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {

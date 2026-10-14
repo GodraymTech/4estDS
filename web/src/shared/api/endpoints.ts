@@ -10,6 +10,10 @@ import type {
   AssetPatch,
   AssetRow,
   AssetTiffCreate,
+  VectorInspectOut,
+  VectorImportOut,
+  VectorImportParams,
+  ParsedVectorLayerOut,
   AdminDistrictResult,
   GeoReverseResult,
   GeoSearchResult,
@@ -199,6 +203,82 @@ export const endpoints = {
 
   createAssetTiff: (body: AssetTiffCreate): Promise<AssetRow[]> =>
     apiPostJson("/assets/tiffs", body),
+
+  inspectVector: (vectorPath: string, layer?: string): Promise<VectorInspectOut> =>
+    apiPostJson("/assets/tiffs/inspect-vector", { vector_path: vectorPath, layer }),
+
+  uploadAndInspectVector: async (file: File, layer?: string): Promise<VectorInspectOut> => {
+    const fd = new FormData();
+    fd.append("file", file);
+    if (layer) fd.append("layer", layer);
+    const res = await fetch(apiUrl("/assets/tiffs/upload-inspect-vector"), {
+      method: "POST",
+      body: fd,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: "上传预检失败" }));
+      throw new Error(err.detail || "上传预检失败");
+    }
+    return res.json();
+  },
+
+  parseVector: (vectorPath: string, layer?: string): Promise<ParsedVectorLayerOut> =>
+    apiPostJson("/assets/vector/parse", { vector_path: vectorPath, layer }),
+
+  uploadAndParseVector: async (file: File, layer?: string): Promise<ParsedVectorLayerOut> => {
+    const fd = new FormData();
+    fd.append("file", file);
+    if (layer) fd.append("layer", layer);
+    const res = await fetch(apiUrl("/assets/vector/upload-parse"), {
+      method: "POST",
+      body: fd,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: "上传解析失败" }));
+      throw new Error(err.detail || "上传解析失败");
+    }
+    return res.json();
+  },
+
+  importVector: (
+    phaseId: string,
+    tiffId: string,
+    params: VectorImportParams,
+  ): Promise<VectorImportOut> =>
+    apiPostJson(
+      `/assets/tiffs/${encodeURIComponent(phaseId)}/${encodeURIComponent(tiffId)}/import-vector`,
+      params,
+    ),
+
+  uploadAndImportVector: async (
+    phaseId: string,
+    tiffId: string,
+    file: File,
+    params?: Omit<VectorImportParams, "vector_path">,
+  ): Promise<VectorImportOut> => {
+    const fd = new FormData();
+    fd.append("file", file);
+    if (params?.layer) fd.append("layer", params.layer);
+    if (params?.default_crown_diameter_m != null)
+      fd.append("default_crown_diameter_m", String(params.default_crown_diameter_m));
+    if (params?.default_species) fd.append("default_species", params.default_species);
+    if (params?.default_confidence != null)
+      fd.append("default_confidence", String(params.default_confidence));
+    if (params?.force) fd.append("force", "true");
+
+    const res = await fetch(
+      apiUrl(`/assets/tiffs/${encodeURIComponent(phaseId)}/${encodeURIComponent(tiffId)}/upload-vector`),
+      {
+        method: "POST",
+        body: fd,
+      },
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: "上传导入失败" }));
+      throw new Error(err.detail || "上传导入失败");
+    }
+    return res.json();
+  },
 
   patchAssetTract: (tractPk: string, body: AssetPatch): Promise<AssetRow[]> =>
     apiPatchJson(`/assets/tracts/${encodeURIComponent(tractPk)}`, body),

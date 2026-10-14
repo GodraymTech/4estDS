@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from loguru import logger as log
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 
 from ...db import writer
 from ...db.schema import init_db, resolve_db_path
@@ -39,6 +39,11 @@ from ..schemas import (
     AssetTiffCreate,
     ServerFileItem,
     ServerFileBrowseOut,
+    VectorInspectOut,
+    VectorInspectRequest,
+    VectorImportOut,
+    VectorImportRequest,
+    ParsedVectorLayerOut,
 )
 
 router = APIRouter(prefix="/assets", tags=["assets"])
@@ -430,7 +435,171 @@ def create_tiff_asset(body: AssetTiffCreate, db_url: str | None = Depends(get_db
             conn.commit()
         finally:
             conn.close()
+
+    if body.vector_path and body.vector_path.strip():
+        conn = _connect(db_url)
+        try:
+            tiff_row = conn.execute(
+                "SELECT tiff_id FROM tiffs WHERE phase_id=? AND (path_versions LIKE ? OR path_versions LIKE ?)",
+                (phase_id, f"%{image_path}%", f"%{body.input_path}%"),
+            ).fetchone()
+            if tiff_row:
+                from ...tasks.vector_import import import_vector_to_tiff
+                norm_v = normalize_user_path(body.vector_path.strip())
+                import_vector_to_tiff(
+                    phase_id=phase_id,
+                    tiff_id=tiff_row["tiff_id"],
+                    vector_path=norm_v,
+                    db_url=db_url,
+                )
+        except Exception as exc:
+            log.warning("录入 TIFF 时自动导入场外矢量失败: err={}", exc)
+        finally:
+            conn.close()
+
     return list_assets(db_url)
+
+
+@router.post("/tiffs/inspect-vector", response_model=VectorInspectOut, summary="预检外部矢量文件(路径)")
+def inspect_vector_asset(body: VectorInspectRequest) -> VectorInspectOut:
+    from ...tasks.vector_import import inspect_vector_file
+    try:
+        norm_p = normalize_user_path(body.vector_path)
+        res = inspect_vector_file(norm_p, layer=body.layer)
+        return VectorInspectOut(
+            filename=res.filename,
+            feature_count=res.feature_count,
+            geometry_types=res.geometry_types,
+            source_crs=res.source_crs,
+            columns=res.columns,
+            matched_species_col=res.matched_species_col,
+            matched_crown_col=res.matched_crown_col,
+            matched_height_col=res.matched_height_col,
+            layers=res.layers,
+            warnings=res.warnings,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"矢量预检失败: {exc}")
+
+
+@router.post("/tiffs/upload-inspect-vector", response_model=VectorInspectOut, summary="上传并预检矢量文件")
+async def upload_and_inspect_vector_asset(
+    file: UploadFile = File(...),
+    layer: str | None = Form(None),
+) -> VectorInspectOut:
+    import shutil
+    import tempfile
+    from ...tasks.vector_import import inspect_vector_file
+
+    suffix = Path(file.filename or "").suffix.lower()
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        shutil.copyfileobj(file.file, tmp)
+        tmp_path = Path(tmp.name)
+    try:
+        res = inspect_vector_file(tmp_path, layer=layer)
+        return VectorInspectOut(
+            filename=file.filename or res.filename,
+            feature_count=res.feature_count,
+            geometry_types=res.geometry_types,
+            source_crs=res.source_crs,
+            columns=res.columns,
+            matched_species_col=res.matched_species_col,
+            matched_crown_col=res.matched_crown_col,
+            matched_height_col=res.matched_height_col,
+            layers=res.layers,
+            warnings=res.warnings,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"矢量文件解析失败: {exc}")
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+
+@router.post("/tiffs/{phase_id}/{tiff_id}/import-vector", response_model=VectorImportOut, summary="导入场外矢量到 TIFF 资产(路径)")
+def import_vector_asset(
+    phase_id: str,
+    tiff_id: str,
+    body: VectorImportRequest,
+    db_url: str | None = Depends(get_db_url),
+) -> VectorImportOut:
+    from ...tasks.vector_import import import_vector_to_tiff
+    try:
+        norm_p = normalize_user_path(body.vector_path)
+        res = import_vector_to_tiff(
+            phase_id=phase_id,
+            tiff_id=tiff_id,
+            vector_path=norm_p,
+            layer=body.layer,
+            default_crown_diameter_m=body.default_crown_diameter_m,
+            default_species=body.default_species,
+            default_confidence=body.default_confidence,
+            force=body.force,
+            db_url=db_url,
+        )
+        return VectorImportOut(
+            run_id=res.run_id,
+            phase_id=res.phase_id,
+            tiff_id=res.tiff_id,
+            feature_count=res.feature_count,
+            point_count=res.point_count,
+            polygon_count=res.polygon_count,
+            species_counts=res.species_counts,
+            total_crown_area_m2=res.total_crown_area_m2,
+            warnings=res.warnings,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/tiffs/{phase_id}/{tiff_id}/upload-vector", response_model=VectorImportOut, summary="上传并导入场外矢量到 TIFF 资产")
+async def upload_and_import_vector_asset(
+    phase_id: str,
+    tiff_id: str,
+    file: UploadFile = File(...),
+    layer: str | None = Form(None),
+    default_crown_diameter_m: float = Form(1.5),
+    default_species: str = Form("TREE"),
+    default_confidence: float = Form(1.0),
+    force: bool = Form(False),
+    db_url: str | None = Depends(get_db_url),
+) -> VectorImportOut:
+    import shutil
+    import tempfile
+    from ...tasks.vector_import import import_vector_to_tiff
+
+    suffix = Path(file.filename or "").suffix.lower()
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        shutil.copyfileobj(file.file, tmp)
+        tmp_path = Path(tmp.name)
+    try:
+        res = import_vector_to_tiff(
+            phase_id=phase_id,
+            tiff_id=tiff_id,
+            vector_path=tmp_path,
+            layer=layer,
+            default_crown_diameter_m=default_crown_diameter_m,
+            default_species=default_species,
+            default_confidence=default_confidence,
+            force=force,
+            db_url=db_url,
+        )
+        return VectorImportOut(
+            run_id=res.run_id,
+            phase_id=res.phase_id,
+            tiff_id=res.tiff_id,
+            feature_count=res.feature_count,
+            point_count=res.point_count,
+            polygon_count=res.polygon_count,
+            species_counts=res.species_counts,
+            total_crown_area_m2=res.total_crown_area_m2,
+            warnings=res.warnings,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
 
 
 @router.patch("/tracts/{tract_pk}", response_model=list[AssetRow], summary="修改地块")
@@ -699,3 +868,52 @@ def browse_files(path: str | None = Query(None)) -> ServerFileBrowseOut:
         parent_path=parent_path,
         items=items,
     )
+
+
+@router.post("/vector/parse", response_model=ParsedVectorLayerOut, summary="解析服务端矢量文件为 GeoJSON")
+def parse_vector_endpoint(body: VectorInspectRequest) -> ParsedVectorLayerOut:
+    from ...tasks.vector_import import parse_vector_to_wgs84_geojson
+    try:
+        norm_p = normalize_user_path(body.vector_path)
+        res = parse_vector_to_wgs84_geojson(norm_p, layer=body.layer)
+        return ParsedVectorLayerOut(
+            layer_name=res.layer_name,
+            feature_count=res.feature_count,
+            geometry_types=res.geometry_types,
+            source_crs=res.source_crs,
+            bbox=res.bbox,
+            geojson=res.geojson,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"矢量解析失败: {exc}")
+
+
+@router.post("/vector/upload-parse", response_model=ParsedVectorLayerOut, summary="上传并解析矢量文件为 GeoJSON")
+async def upload_and_parse_vector_endpoint(
+    file: UploadFile = File(...),
+    layer: str | None = Form(None),
+) -> ParsedVectorLayerOut:
+    import shutil
+    import tempfile
+    from ...tasks.vector_import import parse_vector_to_wgs84_geojson
+
+    suffix = Path(file.filename or "").suffix.lower()
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        shutil.copyfileobj(file.file, tmp)
+        tmp_path = Path(tmp.name)
+    try:
+        res = parse_vector_to_wgs84_geojson(tmp_path, layer=layer)
+        display_name = layer or (file.filename or res.layer_name)
+        return ParsedVectorLayerOut(
+            layer_name=display_name,
+            feature_count=res.feature_count,
+            geometry_types=res.geometry_types,
+            source_crs=res.source_crs,
+            bbox=res.bbox,
+            geojson=res.geojson,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"矢量上传解析失败: {exc}")
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()

@@ -231,6 +231,7 @@ export interface AssetRow {
   run_status_counts: Partial<Record<JobState, number>>;
   active_run_status?: JobState | null;
   status: string;
+  has_detection?: boolean;
   geo_area?: number | null;
   area_hm2?: number | null;
   tract_area_hm2?: number | null;
@@ -760,5 +761,62 @@ export interface BlackboardNoteUpdate {
   content_json: string;
   plain_text?: string;
   updated_by?: string;
+}
+
+export interface VectorInspectOut {
+  filename: string;
+  feature_count: number;
+  geometry_types: string[];
+  source_crs?: string | null;
+  columns: string[];
+  matched_species_col?: string | null;
+  matched_crown_col?: string | null;
+  matched_height_col?: string | null;
+  layers: string[];
+  warnings: string[];
+}
+
+export interface VectorImportOut {
+  run_id: string;
+  phase_id: string;
+  tiff_id: string;
+  feature_count: number;
+  point_count: number;
+  polygon_count: number;
+  species_counts: Record<string, number>;
+  total_crown_area_m2: number;
+  warnings: string[];
+}
+
+export interface VectorImportParams {
+  vector_path?: string;
+  layer?: string;
+  default_crown_diameter_m?: number;
+  default_species?: string;
+  default_confidence?: number;
+  force?: boolean;
+}
+
+export interface ParsedVectorLayerOut {
+  layer_name: string;
+  feature_count: number;
+  geometry_types: string[];
+  source_crs?: string | null;
+  bbox?: [number, number, number, number] | null;
+  geojson: any;
+  warnings?: string[];
+}
+
+export interface TempMapLayer {
+  id: string;
+  name: string;
+  visible: boolean;
+  color: string;
+  opacity?: number;
+  featureCount: number;
+  geometryTypes: string[];
+  sourceCrs?: string | null;
+  bbox?: [number, number, number, number] | null;
+  geojson: any;
 }
 

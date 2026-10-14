@@ -243,7 +243,7 @@ export function PromptPanel({
                         </span>
                     </div>
                     <span style={{ fontSize: 11, color: "var(--review-text-secondary, #94a3b8)", display: "block", marginTop: 4, lineHeight: "1.35" }}>
-                        直接调用遥感林木专家模型（如 M07）在当前视口内全自动探测已知树种，无需画框或输入自然语言 Prompt。
+                        直接调用前沿专家模型，在当前<span style={{color:'green'}}>视口范围</span>内全自动探测已知红树林树种，无需文本或手绘框辅助。
                     </span>
                 </div>
             ) : promptType === "text" ? (

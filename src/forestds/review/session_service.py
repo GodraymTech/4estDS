@@ -51,6 +51,7 @@ def _session(row: sqlite3.Row) -> ReviewSession:
 
 def _item_from_observation(row: sqlite3.Row) -> dict[str, Any]:
     box = _loads(row["box_px"], [0.0, 0.0, 0.0, 0.0])
+    keys = row.keys()
     return {
         "id": row["observation_id"],
         "parent_observation_id": row["observation_id"],
@@ -61,6 +62,14 @@ def _item_from_observation(row: sqlite3.Row) -> dict[str, Any]:
         "box_geo": _loads(row["box_geo"], None),
         "center_geom": row["center_geom"],
         "crown_geom": row["crown_geom"],
+        "crown_width_geo": row["crown_width_geo"] if "crown_width_geo" in keys else None,
+        "crown_height_geo": row["crown_height_geo"] if "crown_height_geo" in keys else None,
+        "crown_area_geo_est": row["crown_area_geo_est"] if "crown_area_geo_est" in keys else None,
+        "crown_area_geo_real": row["crown_area_geo_real"] if "crown_area_geo_real" in keys else None,
+        "height": row["height"] if "height" in keys else None,
+        "height_source": row["height_source"] if "height_source" in keys else None,
+        "crown_volume_geo_est": row["crown_volume_geo_est"] if "crown_volume_geo_est" in keys else None,
+        "crown_volume_geo_real": row["crown_volume_geo_real"] if "crown_volume_geo_real" in keys else None,
         "source": "parent",
         "confirmed": True,
         "status": "accepted",
@@ -105,10 +114,13 @@ def _with_geography(item: Mapping[str, Any], geo_reference) -> dict[str, Any]:
     native_y = [point[1] for point in native]
     lng = [point[0] for point in wgs84]
     lat = [point[1] for point in wgs84]
-    value["box_geo"] = [min(native_x), min(native_y), max(native_x), max(native_y)]
+    bx1, by1, bx2, by2 = min(native_x), min(native_y), max(native_x), max(native_y)
+    value["box_geo"] = [bx1, by1, bx2, by2]
     value["box_wgs84"] = [min(lng), min(lat), max(lng), max(lat)]
     center_native = transform * ((x1 + x2) / 2, (y1 + y2) / 2)
     value["center_geom"] = f"POINT({center_native[0]} {center_native[1]})"
+    if not value.get("crown_geom"):
+        value["crown_geom"] = f"POLYGON(({bx1} {by1}, {bx2} {by1}, {bx2} {by2}, {bx1} {by2}, {bx1} {by1}))"
     return value
 
 

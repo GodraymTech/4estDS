@@ -145,7 +145,13 @@ def outputs_infer_dir() -> Path:
     return run_dir()
 
 
-def find_run_dir(run_id: str, task_type: str | None = None) -> Path | None:
+def find_run_dir(
+    run_id: str,
+    task_type: str | None = None,
+    *,
+    resolve_parent: bool = True,
+    db_url: str | None = None,
+) -> Path | None:
     """Find a persisted outputs directory by run_id.
 
     Runtime folders are named like ``YYYYmmdd_HHMM_<run_id>_<task>``. This helper
@@ -156,7 +162,31 @@ def find_run_dir(run_id: str, task_type: str | None = None) -> Path | None:
     matches = sorted(outputs_dir().glob(f"*_{run_id}{suffix}"))
     if not matches and task_type:
         matches = sorted(outputs_dir().glob(f"*_{run_id}_*"))
-    return matches[-1] if matches else None
+    if matches:
+        return matches[-1]
+
+    if resolve_parent:
+        parent_id = _lookup_parent_run_id(run_id, db_url=db_url)
+        if parent_id and parent_id != run_id:
+            return find_run_dir(parent_id, task_type, resolve_parent=True, db_url=db_url)
+    return None
+
+
+def _lookup_parent_run_id(run_id: str, db_url: str | None = None) -> str | None:
+    try:
+        from .db.schema import resolve_db_path
+        if not isinstance(db_url, (str, Path)):
+            db_url = None
+        db_p = resolve_db_path(db_url)
+        if not db_p.is_file():
+            return None
+        import sqlite3
+        with sqlite3.connect(f"file:{db_p}?mode=ro", uri=True) as conn:
+            row = conn.execute("SELECT parent_run_id FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            return str(row[0]) if row and row[0] else None
+    except Exception:
+        return None
+
 
 
 def models_dir() -> Path:

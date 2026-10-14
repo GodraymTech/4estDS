@@ -48,7 +48,7 @@ class ReviewPublishService:
         try:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT rs.*, tf.active_run_id, tf.geotransform, tf.crs_epsg, tf.crs_wkt, "
+                "SELECT rs.*, tf.active_run_id, tf.geotransform, tf.crs_epsg, tf.crs_wkt, tf.gsd, "
                 "tr.effective_geom, tr.boundary_geom "
                 "FROM review_sessions rs JOIN tiffs tf ON tf.phase_id=rs.phase_id AND tf.tiff_id=rs.tiff_id "
                 "JOIN tract_phases tp ON tp.tract_phase_pk=rs.tract_phase_pk "
@@ -163,21 +163,61 @@ class ReviewPublishService:
     ) -> None:
         box = [float(value) for value in item["box_px"]]
         x1, y1, x2, y2 = box
+        width_px = x2 - x1
+        height_px = y2 - y1
+        area_px = width_px * height_px
+
+        # 确定物理像元尺度 GSD (米/像素)
+        session_keys = session.keys()
+        gsd = float(session["gsd"]) if ("gsd" in session_keys and session["gsd"] is not None and float(session["gsd"]) > 0) else None
+        if gsd is None and session["geotransform"]:
+            try:
+                gt = json.loads(session["geotransform"]) if isinstance(session["geotransform"], str) else session["geotransform"]
+                px_size = abs(float(gt[0]))
+                if 0.0001 < px_size < 100.0:
+                    gsd = px_size
+            except Exception:
+                pass
+
+        box_geo = item.get("box_geo")
+        crown_width_geo = float(item["crown_width_geo"]) if item.get("crown_width_geo") is not None else (width_px * gsd if gsd else None)
+        crown_height_geo = float(item["crown_height_geo"]) if item.get("crown_height_geo") is not None else (height_px * gsd if gsd else None)
+        if crown_width_geo is None and box_geo and isinstance(box_geo, (list, tuple)) and len(box_geo) >= 4:
+            w_geo = abs(float(box_geo[2]) - float(box_geo[0]))
+            h_geo = abs(float(box_geo[3]) - float(box_geo[1]))
+            if 0 < w_geo < 100.0 and 0 < h_geo < 100.0:
+                crown_width_geo = w_geo
+                crown_height_geo = h_geo
+
+        crown_area_geo_est = float(item["crown_area_geo_est"]) if item.get("crown_area_geo_est") is not None else ((crown_width_geo * crown_height_geo) if (crown_width_geo and crown_height_geo) else None)
+        crown_area_geo_real = float(item["crown_area_geo_real"]) if item.get("crown_area_geo_real") is not None else crown_area_geo_est
+
+        crown_geom = item.get("crown_geom")
+        if not crown_geom and box_geo and isinstance(box_geo, (list, tuple)) and len(box_geo) >= 4:
+            bx1, by1, bx2, by2 = [float(v) for v in box_geo[:4]]
+            crown_geom = f"POLYGON(({bx1} {by1}, {bx2} {by1}, {bx2} {by2}, {bx1} {by2}, {bx1} {by1}))"
+
         observation_id = f"obs_{uuid.uuid4().hex[:12]}"
         source = str(item.get("source") or ("manual" if float(item.get("confidence") or 1.0) >= 0.999 and not item.get("source") else "infer")).strip()
         conn.execute(
             "INSERT INTO tree_observations "
             "(observation_id, individual_id, run_id, tract_phase_pk, tiff_id, phase_id, species, confidence, "
             "source, center_geom, crown_geom, box_px, box_geo, crown_width_px, crown_height_px, crown_area_px, "
-            "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "crown_width_geo, crown_height_geo, crown_area_geo_est, crown_area_geo_real, "
+            "height, height_source, crown_volume_geo_est, crown_volume_geo_real, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 observation_id, item.get("individual_id"), run_id, session["tract_phase_pk"],
                 session["tiff_id"], session["phase_id"], normalize_species_code(item["species"]),
                 float(item.get("confidence") or 1.0),
                 source,
                 item.get("center_geom") or f"POINT({(x1 + x2) / 2} {(y1 + y2) / 2})",
-                item.get("crown_geom"),
-                json.dumps(box), json.dumps(item.get("box_geo")) if item.get("box_geo") is not None else None,
-                x2 - x1, y2 - y1, (x2 - x1) * (y2 - y1), now,
+                crown_geom,
+                json.dumps(box), json.dumps(box_geo) if box_geo is not None else None,
+                width_px, height_px, area_px,
+                crown_width_geo, crown_height_geo, crown_area_geo_est, crown_area_geo_real,
+                item.get("height"), item.get("height_source"),
+                item.get("crown_volume_geo_est"), item.get("crown_volume_geo_real"),
+                now,
             ),
         )

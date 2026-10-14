@@ -27,6 +27,11 @@ def test_publish_creates_review_run_and_switches_only_target_tiff(review_db: tup
         run = conn.execute("SELECT * FROM runs WHERE run_id=?", (result["run_id"],)).fetchone()
         parent_count = conn.execute("SELECT COUNT(*) FROM tree_observations WHERE run_id=?", (BASE_RUN,)).fetchone()[0]
         review_count = conn.execute("SELECT COUNT(*) FROM tree_observations WHERE run_id=?", (result["run_id"],)).fetchone()[0]
+        obs_row = conn.execute(
+            "SELECT crown_width_geo, crown_height_geo, crown_area_geo_est, crown_area_geo_real, crown_geom "
+            "FROM tree_observations WHERE run_id=? LIMIT 1",
+            (result["run_id"],),
+        ).fetchone()
     finally:
         conn.close()
     assert active == result["run_id"]
@@ -34,6 +39,11 @@ def test_publish_creates_review_run_and_switches_only_target_tiff(review_db: tup
     assert run["parent_run_id"] == BASE_RUN
     assert parent_count == review_count == 2
     assert sessions.get(session.session_id).status == "published"
+    assert obs_row["crown_width_geo"] is not None and obs_row["crown_width_geo"] > 0
+    assert obs_row["crown_height_geo"] is not None and obs_row["crown_height_geo"] > 0
+    assert obs_row["crown_area_geo_est"] is not None and obs_row["crown_area_geo_est"] > 0
+    assert obs_row["crown_area_geo_real"] is not None and obs_row["crown_area_geo_real"] > 0
+    assert obs_row["crown_geom"] is not None and obs_row["crown_geom"].startswith("POLYGON")
 
 
 def test_publish_failure_rolls_back_run_observations_active_and_session(review_db: tuple[str, Path]) -> None:

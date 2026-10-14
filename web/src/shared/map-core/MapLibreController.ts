@@ -113,6 +113,20 @@ export class MapLibreController implements MapController {
       existing.setData(toMapLibreGeoJson(spec.data));
     }
     if (map.getLayer(spec.id)) {
+      if (spec.kind === "point") {
+        if (spec.color) map.setPaintProperty(spec.id, "circle-color", spec.color as never);
+        if (spec.opacity !== undefined) map.setPaintProperty(spec.id, "circle-opacity", spec.opacity);
+      } else if (spec.kind === "line") {
+        if (spec.color) map.setPaintProperty(spec.id, "line-color", spec.color as never);
+        if (spec.opacity !== undefined) map.setPaintProperty(spec.id, "line-opacity", spec.opacity);
+        if (spec.lineWidth !== undefined) map.setPaintProperty(spec.id, "line-width", spec.lineWidth);
+      } else {
+        if (spec.color) {
+          map.setPaintProperty(spec.id, "fill-color", spec.color as never);
+          map.setPaintProperty(spec.id, "fill-outline-color", spec.color as never);
+        }
+        if (spec.opacity !== undefined) map.setPaintProperty(spec.id, "fill-opacity", spec.opacity);
+      }
       map.moveLayer(spec.id);
       return;
     }
@@ -150,8 +164,8 @@ export class MapLibreController implements MapController {
         source: sourceId,
         paint: {
           "fill-color": (spec.color ?? DEFAULT_POLYGON_COLOR) as never,
-          "fill-opacity": spec.opacity ?? 0.3,
-          "fill-outline-color": "#1a5c38",
+          "fill-opacity": spec.opacity ?? 0.35,
+          "fill-outline-color": (spec.color ?? "#1a5c38") as never,
         },
       });
     }

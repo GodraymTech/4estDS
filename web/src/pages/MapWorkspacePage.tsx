@@ -19,6 +19,7 @@ import {
     EditOutlined,
     EyeInvisibleOutlined,
     EyeOutlined,
+    CloseOutlined,
     LineChartOutlined,
     MenuFoldOutlined,
     MenuUnfoldOutlined,
@@ -31,6 +32,7 @@ import { DockProvider, DraggableDockPanel } from "../shared/ui/DraggableDockPane
 import { MapFloatingToolbar } from "../shared/ui/MapFloatingToolbar";
 import { MapGlassPanel } from "../shared/ui/MapGlassPanel";
 import { MapStage } from "../shared/ui/MapStage";
+import { TemporaryLayersPanel, LayersIcon } from "../features/map-layers/TemporaryLayersPanel";
 import {
     basemapById,
     boundsOf,
@@ -46,7 +48,7 @@ import {
     type MapController,
     type MarkerSpec,
 } from "../shared/map-core";
-import { endpoints, type DistributionSummary, type GeoPlace } from "../shared/api";
+import { endpoints, type DistributionSummary, type GeoPlace, type TempMapLayer } from "../shared/api";
 import { env } from "../shared/config/env";
 import { formatAreaValue } from "../shared/lib/format";
 import type { GeoFeature } from "../shared/api";
@@ -179,6 +181,17 @@ export function MapWorkspacePage() {
     const [measureCoords, setMeasureCoords] = useState<LngLat[]>([]);
     const [chromeHidden, setChromeHidden] = useState(false);
     const [singlePhaseMarkers, setSinglePhaseMarkers] = useState(true);
+    const [tempLayersOpen, setTempLayersOpen] = useState(false);
+    const [tempLayers, setTempLayers] = useState<TempMapLayer[]>([]);
+    const [selectedTempFeature, setSelectedTempFeature] = useState<{
+        layerName: string;
+        color: string;
+        properties: Record<string, any>;
+        lngLat: LngLat;
+        x: number;
+        y: number;
+    } | null>(null);
+    const activeTempLayerIds = useRef<string[]>([]);
     const [hoveredDetection, setHoveredDetection] = useState<{
         feature: GeoFeature;
         x: number;
@@ -887,6 +900,103 @@ export function MapWorkspacePage() {
         });
     }, [map, measureCoords, measureMode, ready]);
 
+    useEffect(() => {
+        if (!map || !ready) return;
+
+        const currentIds: string[] = [];
+
+        tempLayers.forEach((layer) => {
+            const fillId = `${layer.id}_fill`;
+            const lineId = `${layer.id}_line`;
+            const circleId = `${layer.id}_circle`;
+
+            if (layer.visible) {
+                currentIds.push(fillId, lineId, circleId);
+
+                map.setGeoJsonLayer({
+                    id: fillId,
+                    kind: "polygon",
+                    data: layer.geojson,
+                    color: layer.color,
+                    opacity: 0.35,
+                });
+
+                map.setGeoJsonLayer({
+                    id: lineId,
+                    kind: "line",
+                    data: layer.geojson,
+                    color: layer.color,
+                    lineWidth: 2,
+                    opacity: 0.9,
+                });
+
+                map.setGeoJsonLayer({
+                    id: circleId,
+                    kind: "point",
+                    data: layer.geojson,
+                    color: layer.color,
+                    opacity: 0.85,
+                });
+            } else {
+                map.removeLayer(fillId);
+                map.removeLayer(lineId);
+                map.removeLayer(circleId);
+            }
+        });
+
+        const toRemove = activeTempLayerIds.current.filter((id) => !currentIds.includes(id));
+        toRemove.forEach((id) => {
+            map.removeLayer(id);
+        });
+
+        activeTempLayerIds.current = currentIds;
+    }, [map, ready, tempLayers]);
+
+    useEffect(() => {
+        return () => {
+            if (map) {
+                activeTempLayerIds.current.forEach((id) => map.removeLayer(id));
+                activeTempLayerIds.current = [];
+            }
+        };
+    }, [map]);
+
+    useEffect(() => {
+        if (!map || !ready) return;
+        const nativeMap = (map as any)?.getNativeMap?.();
+        if (!nativeMap) return;
+
+        const handleClick = (e: any) => {
+            if (measureMode !== "idle") return;
+            if (activeTempLayerIds.current.length === 0) return;
+
+            const features = nativeMap.queryRenderedFeatures(e.point, {
+                layers: activeTempLayerIds.current,
+            });
+
+            if (features && features.length > 0) {
+                const feat = features[0];
+                const layerId = feat.layer?.id || "";
+                const foundLayer = tempLayers.find((l) => layerId.startsWith(l.id));
+                setSelectedTempFeature({
+                    layerName: foundLayer?.name || "临时图层要素",
+                    color: foundLayer?.color || "#38bdf8",
+                    properties: (feat.properties as Record<string, any>) || {},
+                    lngLat: [e.lngLat.lng, e.lngLat.lat],
+                    x: e.point.x,
+                    y: e.point.y,
+                });
+            } else {
+                setSelectedTempFeature(null);
+            }
+        };
+
+        nativeMap.on("click", handleClick);
+        return () => {
+            nativeMap.off("click", handleClick);
+        };
+    }, [map, ready, measureMode, tempLayers]);
+
     function selectGroup(group: TractGroup) {
         const id = tractRequestId(group.latest);
         setSelectedId(id);
@@ -1086,6 +1196,20 @@ export function MapWorkspacePage() {
                     extraActions={
                         <>
                             <ToolButton
+                                title={tempLayersOpen ? "关闭图层" : "导入图层"}
+                                active={tempLayersOpen}
+                                icon={<LayersIcon size={16} color={tempLayersOpen ? "#38bdf8" : "currentColor"} />}
+                                onClick={() => {
+                                    if (tempLayersOpen) {
+                                        setTempLayers([]);
+                                        setTempLayersOpen(false);
+                                        setSelectedTempFeature(null);
+                                    } else {
+                                        setTempLayersOpen(true);
+                                    }
+                                }}
+                            />
+                            <ToolButton
                                 title="测长度"
                                 active={measureMode === "distance"}
                                 icon={<LineChartOutlined />}
@@ -1112,6 +1236,111 @@ export function MapWorkspacePage() {
                     }
                 />
             ) : null}
+
+            {!chromeHidden && tempLayersOpen && (
+                <TemporaryLayersPanel
+                    layers={tempLayers}
+                    onToggleVisibility={(id, visible) => {
+                        setTempLayers((prev) =>
+                            prev.map((l) => (l.id === id ? { ...l, visible } : l))
+                        );
+                    }}
+                    onChangeColor={(id, color) => {
+                        setTempLayers((prev) =>
+                            prev.map((l) => (l.id === id ? { ...l, color } : l))
+                        );
+                    }}
+                    onRemoveLayer={(id) => {
+                        setTempLayers((prev) => prev.filter((l) => l.id !== id));
+                    }}
+                    onClearAll={() => {
+                        setTempLayers([]);
+                        setSelectedTempFeature(null);
+                    }}
+                    onZoomToLayer={(layer) => {
+                        if (layer.bbox && layer.bbox.length === 4) {
+                            map?.fitBounds(
+                                [
+                                    [layer.bbox[0], layer.bbox[1]],
+                                    [layer.bbox[2], layer.bbox[3]],
+                                ],
+                                40,
+                            );
+                        }
+                    }}
+                    onAddLayer={(newLayer) => {
+                        setTempLayers((prev) => [...prev, newLayer]);
+                        if (newLayer.bbox && newLayer.bbox.length === 4) {
+                            map?.fitBounds(
+                                [
+                                    [newLayer.bbox[0], newLayer.bbox[1]],
+                                    [newLayer.bbox[2], newLayer.bbox[3]],
+                                ],
+                                40,
+                            );
+                        }
+                    }}
+                    onClose={() => {
+                        setTempLayers([]);
+                        setTempLayersOpen(false);
+                        setSelectedTempFeature(null);
+                    }}
+                />
+            )}
+
+            {!chromeHidden && selectedTempFeature && (
+                <div
+                    style={{
+                        position: "absolute",
+                        left: Math.min(Math.max(16, selectedTempFeature.x - 120), window.innerWidth - 300),
+                        top: Math.min(Math.max(70, selectedTempFeature.y - 140), window.innerHeight - 260),
+                        zIndex: 10,
+                        width: 260,
+                        maxHeight: 220,
+                        background: "var(--glass-bg, rgba(15, 23, 42, 0.88))",
+                        backdropFilter: "blur(16px)",
+                        WebkitBackdropFilter: "blur(16px)",
+                        borderRadius: 10,
+                        border: `1px solid ${selectedTempFeature.color}88`,
+                        boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
+                        padding: "8px 10px",
+                        color: "var(--glass-text, #f8fafc)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                    }}
+                >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255,255,255,0.1)", paddingBottom: 4 }}>
+                        <Space size={6} style={{ overflow: "hidden", minWidth: 0 }}>
+                            <span style={{ width: 8, height: 8, borderRadius: "50%", backgroundColor: selectedTempFeature.color, display: "inline-block", flexShrink: 0 }} />
+                            <span style={{ fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {selectedTempFeature.layerName}
+                            </span>
+                        </Space>
+                        <Button
+                            type="text"
+                            size="small"
+                            icon={<CloseOutlined />}
+                            style={{ width: 20, height: 20, padding: 0, color: "var(--glass-muted, #94a3b8)" }}
+                            onClick={() => setSelectedTempFeature(null)}
+                        />
+                    </div>
+                    <div style={{ flex: 1, overflowY: "auto", fontSize: 11, display: "flex", flexDirection: "column", gap: 3 }}>
+                        {Object.keys(selectedTempFeature.properties).length === 0 ? (
+                            <span style={{ color: "var(--glass-muted, #94a3b8)" }}>该要素无扩展属性</span>
+                        ) : (
+                            Object.entries(selectedTempFeature.properties).map(([k, v]) => (
+                                <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                                    <span style={{ color: "var(--glass-muted, #94a3b8)", flexShrink: 0 }}>{k}:</span>
+                                    <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={String(v)}>
+                                        {String(v)}
+                                    </span>
+                                </div>
+                            ))
+                        )}
+                    </div>
+                </div>
+            )}
 
             {!chromeHidden && measureMode !== "idle" ? (
                 <DraggableDockPanel id="measure">

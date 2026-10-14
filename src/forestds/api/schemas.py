@@ -492,6 +492,7 @@ class AssetTiffCreate(BaseModel):
     tract_id: Optional[str] = None
     phase_id: Optional[str] = None
     image_name: Optional[str] = None
+    vector_path: Optional[str] = Field(None, description="可选初始场外矢量文件路径")
 
 
 class AssetPatch(BaseModel):
@@ -665,4 +666,53 @@ class BlackboardNoteUpdate(BaseModel):
     content_json: str
     plain_text: Optional[str] = ""
     updated_by: Optional[str] = "团队成员"
+
+
+class VectorInspectRequest(BaseModel):
+    vector_path: str = Field(..., description="服务端矢量文件路径")
+    layer: Optional[str] = Field(None, description="图层名称")
+
+
+class VectorInspectOut(BaseModel):
+    filename: str
+    feature_count: int
+    geometry_types: list[str] = Field(default_factory=list)
+    source_crs: Optional[str] = None
+    columns: list[str] = Field(default_factory=list)
+    matched_species_col: Optional[str] = None
+    matched_crown_col: Optional[str] = None
+    matched_height_col: Optional[str] = None
+    layers: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class VectorImportRequest(BaseModel):
+    vector_path: str = Field(..., description="服务端矢量文件路径")
+    layer: Optional[str] = Field(None, description="图层名称")
+    default_crown_diameter_m: float = Field(1.5, description="点要素默认冠幅直径(米)")
+    default_species: str = Field("TREE", description="无法识别时的默认树种代码")
+    default_confidence: float = Field(1.0, description="默认置信度")
+    force: bool = Field(False, description="若已有算法推理成果，是否强制覆盖")
+
+
+class VectorImportOut(BaseModel):
+    run_id: str
+    phase_id: str
+    tiff_id: str
+    feature_count: int
+    point_count: int
+    polygon_count: int
+    species_counts: dict[str, int] = Field(default_factory=dict)
+    total_crown_area_m2: float
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ParsedVectorLayerOut(BaseModel):
+    layer_name: str
+    feature_count: int
+    geometry_types: list[str] = Field(default_factory=list)
+    source_crs: Optional[str] = None
+    bbox: Optional[list[float]] = None
+    geojson: dict[str, Any]
+    warnings: list[str] = Field(default_factory=list)
 
