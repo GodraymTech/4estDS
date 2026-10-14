@@ -6,6 +6,7 @@ import {
   Table,
   Space,
   Breadcrumb,
+  Tag,
   message,
 } from "antd";
 import {
@@ -19,14 +20,16 @@ import {
 import type { TableProps } from "antd";
 import { endpoints } from "../api/endpoints";
 import type { ServerFileItem } from "../api/types";
+import { normalizeUserPath } from "../lib/platform";
 
-interface ServerFileBrowserModalProps {
+export interface ServerFileBrowserModalProps {
   open: boolean;
   onClose: () => void;
   onSelect: (path: string) => void;
   selectType?: "file" | "dir" | "both";
   title?: string;
   defaultPath?: string;
+  allowedExtensions?: string[];
 }
 
 export function ServerFileBrowserModal({
@@ -36,6 +39,7 @@ export function ServerFileBrowserModal({
   selectType = "file",
   title = "选择服务端路径",
   defaultPath,
+  allowedExtensions,
 }: ServerFileBrowserModalProps) {
   const [currentPath, setCurrentPath] = useState("/");
   const [parentPath, setParentPath] = useState<string | null>(null);
@@ -48,20 +52,28 @@ export function ServerFileBrowserModal({
   // 当默认路径传入时或者 Modal 打开时，初始化当前路径
   useEffect(() => {
     if (open) {
-      const initPath = defaultPath || "/";
+      const initPath = defaultPath ? normalizeUserPath(defaultPath) : "/";
       loadDirectory(initPath);
     }
   }, [open, defaultPath]);
 
-  async function loadDirectory(path: string) {
+  async function loadDirectory(path: string, preferredSelectPath?: string) {
     setLoading(true);
     try {
-      const res = await endpoints.browseServerFiles(path);
+      const extParam = allowedExtensions && allowedExtensions.length > 0 ? allowedExtensions.join(",") : undefined;
+      const normalized = normalizeUserPath(path);
+      const res = await endpoints.browseServerFiles(normalized, extParam);
       setCurrentPath(res.current_path);
       setInputValue(res.current_path);
       setParentPath(res.parent_path ?? null);
       setItems(res.items || []);
-      setSelectedRowKey(null);
+
+      const toSelect = preferredSelectPath || res.selected_path;
+      if (toSelect && res.items?.some((i) => i.path === toSelect)) {
+        setSelectedRowKey(toSelect);
+      } else {
+        setSelectedRowKey(null);
+      }
     } catch (e) {
       message.error(e instanceof Error ? e.message : "读取服务端目录失败");
     } finally {
@@ -84,7 +96,7 @@ export function ServerFileBrowserModal({
   // 处理确认选择动作
   const handleConfirm = () => {
     if (selectType === "file" && (!selectedItem || selectedItem.is_dir)) {
-      message.warning("请选择一个影像文件");
+      message.warning("请选择一个有效文件");
       return;
     }
     if (selectType === "dir") {
@@ -130,6 +142,27 @@ export function ServerFileBrowserModal({
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
   }
 
+  function renderTypeTag(record: ServerFileItem) {
+    if (record.is_dir) {
+      return <Tag color="default">文件夹</Tag>;
+    }
+    const dotIdx = record.name.lastIndexOf(".");
+    const ext = dotIdx >= 0 ? record.name.slice(dotIdx).toLowerCase() : "";
+    if ([".shp", ".geojson", ".json", ".gpkg", ".kml", ".kmz", ".fgb"].includes(ext)) {
+      return <Tag color="success">GIS矢量 ({ext})</Tag>;
+    }
+    if ([".tif", ".tiff", ".img", ".png", ".jpg", ".jpeg", ".dem", ".dsm"].includes(ext)) {
+      return <Tag color="processing">栅格影像 ({ext})</Tag>;
+    }
+    if ([".zip", ".tar", ".gz"].includes(ext)) {
+      return <Tag color="warning">压缩包 ({ext})</Tag>;
+    }
+    if ([".las", ".laz"].includes(ext)) {
+      return <Tag color="purple">点云 ({ext})</Tag>;
+    }
+    return <Tag>文件 ({ext || "无"})</Tag>;
+  }
+
   const columns: TableProps<ServerFileItem>["columns"] = [
     {
       title: "名称",
@@ -150,17 +183,25 @@ export function ServerFileBrowserModal({
       title: "类型",
       dataIndex: "is_dir",
       key: "is_dir",
-      width: 100,
-      render: (isDir) => (isDir ? "文件夹" : "文件"),
+      width: 140,
+      render: (_, record) => renderTypeTag(record),
     },
     {
       title: "大小",
       dataIndex: "size",
       key: "size",
-      width: 120,
+      width: 110,
       render: (size, record) => (record.is_dir ? "-" : formatBytes(size)),
     },
   ];
+
+  const handleJump = () => {
+    const val = inputValue.trim();
+    if (val) {
+      const normalized = normalizeUserPath(val);
+      loadDirectory(normalized, normalized);
+    }
+  };
 
   return (
     <Modal
@@ -182,18 +223,10 @@ export function ServerFileBrowserModal({
           <Input
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
-            onPressEnter={() => {
-              const val = inputValue.trim();
-              if (val) loadDirectory(val);
-            }}
-            placeholder="输入服务端路径回车直达"
+            onPressEnter={handleJump}
+            placeholder="输入或粘贴服务端路径（支持 Windows 盘符/Linux 路径）"
           />
-          <Button
-            onClick={() => {
-              const val = inputValue.trim();
-              if (val) loadDirectory(val);
-            }}
-          >
+          <Button onClick={handleJump} type="primary" ghost>
             跳转
           </Button>
         </Space.Compact>
@@ -299,7 +332,7 @@ export function ServerFileBrowserModal({
               }
             },
           })}
-          locale={{ emptyText: "暂无目录或符合条件的影像文件" }}
+          locale={{ emptyText: "暂无目录或符合条件的文件" }}
           style={{ cursor: "pointer" }}
         />
       </Space>

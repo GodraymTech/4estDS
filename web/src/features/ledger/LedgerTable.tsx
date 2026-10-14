@@ -76,6 +76,7 @@ export function LedgerTable() {
     const lastInspectedPath = useRef("");
     const [sortList, setSortList] = useState<Array<{ columnKey: string; order: "ascend" | "descend" }>>([]);
     const [serverFileBrowserOpen, setServerFileBrowserOpen] = useState(false);
+    const [pageSize, setPageSize] = useState(20);
     const [importVectorTarget, setImportVectorTarget] = useState<AssetRow | null>(null);
     const [vectorBrowserOpen, setVectorBrowserOpen] = useState(false);
 
@@ -1021,7 +1022,14 @@ export function LedgerTable() {
                         columns={columns}
                         dataSource={rows}
                         rowClassName={(record) => record.file_exists === false ? "row-file-missing" : ""}
-                        pagination={PAGINATION}
+                        pagination={{
+                            pageSize,
+                            pageSizeOptions: [20, 50, 100],
+                            showSizeChanger: true,
+                            showQuickJumper: true,
+                            onShowSizeChange: (_current, size) => setPageSize(size),
+                            showTotal: (total) => `共 ${total} 条`,
+                        }}
                         showSorterTooltip={false}
                         expandable={{
                             expandedRowKeys: expanded,
@@ -1208,6 +1216,7 @@ export function LedgerTable() {
                 selectType="file"
                 title="选择服务端.tif图像"
                 defaultPath={form.getFieldValue("input_path")}
+                allowedExtensions={[".tif", ".tiff", ".img", ".png", ".jpg", ".jpeg", ".dem", ".dsm"]}
             />
             <ImportVectorModal
                 open={Boolean(importVectorTarget)}
@@ -1227,6 +1236,7 @@ export function LedgerTable() {
                 selectType="file"
                 title="选择场外矢量文件 (.shp, .zip, .geojson, .gpkg, .kmz)"
                 defaultPath={form.getFieldValue("vector_path") || form.getFieldValue("input_path")}
+                allowedExtensions={[".zip", ".shp", ".geojson", ".json", ".gpkg", ".kml", ".kmz", ".fgb"]}
             />
         </Space>
     );
@@ -1576,7 +1586,6 @@ const TOOL_ROW: CSSProperties = {
     flexWrap: "wrap",
 };
 const SEARCH: CSSProperties = { width: "min(350px, 100%)" };
-const PAGINATION = { pageSize: 12, showSizeChanger: false } as const;
 const TREE_PANEL: CSSProperties = {
     border: "1px solid var(--color-border)",
     borderRadius: 8,

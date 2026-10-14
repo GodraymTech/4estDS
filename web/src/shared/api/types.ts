@@ -684,6 +684,7 @@ export interface ServerFileItem {
 export interface ServerFileBrowseOut {
   current_path: string;
   parent_path?: string | null;
+  selected_path?: string | null;
   items: ServerFileItem[];
 }
 

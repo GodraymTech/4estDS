@@ -444,6 +444,8 @@ export function ImportVectorModal({ open, row, onClose, onSuccess }: ImportVecto
             <ServerFileBrowserModal
                 open={browserOpen}
                 defaultPath={serverPath || "/"}
+                title="选择服务端矢量文件"
+                allowedExtensions={[".zip", ".shp", ".geojson", ".json", ".gpkg", ".kml", ".kmz", ".fgb"]}
                 onClose={() => setBrowserOpen(false)}
                 onSelect={(selected) => {
                     setServerPath(selected);

@@ -816,17 +816,37 @@ def preview_delete_tiff(
 
 
 @router.get("/browse-files", response_model=ServerFileBrowseOut, summary="浏览服务器本地文件与目录")
-def browse_files(path: str | None = Query(None)) -> ServerFileBrowseOut:
+def browse_files(
+    path: str | None = Query(None),
+    extensions: str | None = Query(None, description="逗号分隔的扩展名白名单，留空则包含所有常见 GIS 矢量、影像与压缩包"),
+) -> ServerFileBrowseOut:
     import os
+    selected_path = None
     if not path:
         target_path = Path("/").resolve()
     else:
-        target_path = Path(path).resolve()
+        norm_p = normalize_user_path(path)
+        target_path = Path(norm_p).resolve()
 
     if not target_path.exists():
         raise HTTPException(status_code=404, detail="路径不存在")
-    if not target_path.is_dir():
-        raise HTTPException(status_code=400, detail="指定路径不是一个有效的目录")
+    if target_path.is_file():
+        selected_path = str(target_path)
+        target_path = target_path.parent
+    elif not target_path.is_dir():
+        raise HTTPException(status_code=400, detail="指定路径不是有效的目录或文件")
+
+    if extensions:
+        allowed_exts = {f".{ext.strip().lstrip('.').lower()}" for ext in extensions.split(",") if ext.strip()}
+    else:
+        allowed_exts = {
+            # 常见影像与高程栅格
+            ".tif", ".tiff", ".img", ".png", ".jpg", ".jpeg", ".dem", ".dsm",
+            # 常见 GIS 矢量格式
+            ".shp", ".geojson", ".json", ".gpkg", ".kml", ".kmz", ".fgb",
+            # 点云与常用打包
+            ".las", ".laz", ".zip", ".tar", ".gz",
+        }
 
     items = []
     try:
@@ -837,7 +857,7 @@ def browse_files(path: str | None = Query(None)) -> ServerFileBrowseOut:
             
             if not is_dir:
                 ext = Path(entry.name).suffix.lower()
-                if ext not in {".tif", ".tiff", ".las", ".dem", ".dsm", ".shp", ".geojson", ".zip", ".json"}:
+                if ext not in allowed_exts:
                     continue
 
             try:
@@ -866,6 +886,7 @@ def browse_files(path: str | None = Query(None)) -> ServerFileBrowseOut:
     return ServerFileBrowseOut(
         current_path=str(target_path),
         parent_path=parent_path,
+        selected_path=selected_path,
         items=items,
     )
 

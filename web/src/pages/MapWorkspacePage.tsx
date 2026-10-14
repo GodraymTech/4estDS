@@ -33,6 +33,7 @@ import { MapFloatingToolbar } from "../shared/ui/MapFloatingToolbar";
 import { MapGlassPanel } from "../shared/ui/MapGlassPanel";
 import { MapStage } from "../shared/ui/MapStage";
 import { TemporaryLayersPanel, LayersIcon } from "../features/map-layers/TemporaryLayersPanel";
+import { useTempLayersStore } from "../features/map-layers/tempLayersStore";
 import {
     basemapById,
     boundsOf,
@@ -48,7 +49,7 @@ import {
     type MapController,
     type MarkerSpec,
 } from "../shared/map-core";
-import { endpoints, type DistributionSummary, type GeoPlace, type TempMapLayer } from "../shared/api";
+import { endpoints, type DistributionSummary, type GeoPlace } from "../shared/api";
 import { env } from "../shared/config/env";
 import { formatAreaValue } from "../shared/lib/format";
 import type { GeoFeature } from "../shared/api";
@@ -181,16 +182,19 @@ export function MapWorkspacePage() {
     const [measureCoords, setMeasureCoords] = useState<LngLat[]>([]);
     const [chromeHidden, setChromeHidden] = useState(false);
     const [singlePhaseMarkers, setSinglePhaseMarkers] = useState(true);
-    const [tempLayersOpen, setTempLayersOpen] = useState(false);
-    const [tempLayers, setTempLayers] = useState<TempMapLayer[]>([]);
-    const [selectedTempFeature, setSelectedTempFeature] = useState<{
-        layerName: string;
-        color: string;
-        properties: Record<string, any>;
-        lngLat: LngLat;
-        x: number;
-        y: number;
-    } | null>(null);
+    const {
+        layers: tempLayers,
+        panelOpen: tempLayersOpen,
+        selectedFeature: selectedTempFeature,
+        togglePanel,
+        setPanelOpen: setTempLayersOpen,
+        addLayer,
+        toggleLayerVisibility,
+        changeLayerColor,
+        removeLayer,
+        clearAllLayers,
+        setSelectedFeature: setSelectedTempFeature,
+    } = useTempLayersStore();
     const activeTempLayerIds = useRef<string[]>([]);
     const [hoveredDetection, setHoveredDetection] = useState<{
         feature: GeoFeature;
@@ -915,6 +919,7 @@ export function MapWorkspacePage() {
 
                 map.setGeoJsonLayer({
                     id: fillId,
+                    sourceId: layer.id,
                     kind: "polygon",
                     data: layer.geojson,
                     color: layer.color,
@@ -923,6 +928,7 @@ export function MapWorkspacePage() {
 
                 map.setGeoJsonLayer({
                     id: lineId,
+                    sourceId: layer.id,
                     kind: "line",
                     data: layer.geojson,
                     color: layer.color,
@@ -932,6 +938,7 @@ export function MapWorkspacePage() {
 
                 map.setGeoJsonLayer({
                     id: circleId,
+                    sourceId: layer.id,
                     kind: "point",
                     data: layer.geojson,
                     color: layer.color,
@@ -1196,18 +1203,16 @@ export function MapWorkspacePage() {
                     extraActions={
                         <>
                             <ToolButton
-                                title={tempLayersOpen ? "关闭图层" : "导入图层"}
-                                active={tempLayersOpen}
-                                icon={<LayersIcon size={16} color={tempLayersOpen ? "#38bdf8" : "currentColor"} />}
-                                onClick={() => {
-                                    if (tempLayersOpen) {
-                                        setTempLayers([]);
-                                        setTempLayersOpen(false);
-                                        setSelectedTempFeature(null);
-                                    } else {
-                                        setTempLayersOpen(true);
-                                    }
-                                }}
+                                title={
+                                    tempLayersOpen
+                                        ? "收起"
+                                        : tempLayers.length > 0
+                                        ? `矢量图层 (${tempLayers.length})`
+                                        : "导入图层"
+                                }
+                                active={tempLayersOpen || tempLayers.length > 0}
+                                icon={<LayersIcon size={16} color={tempLayersOpen || tempLayers.length > 0 ? "#38bdf8" : "currentColor"} />}
+                                onClick={togglePanel}
                             />
                             <ToolButton
                                 title="测长度"
@@ -1240,23 +1245,10 @@ export function MapWorkspacePage() {
             {!chromeHidden && tempLayersOpen && (
                 <TemporaryLayersPanel
                     layers={tempLayers}
-                    onToggleVisibility={(id, visible) => {
-                        setTempLayers((prev) =>
-                            prev.map((l) => (l.id === id ? { ...l, visible } : l))
-                        );
-                    }}
-                    onChangeColor={(id, color) => {
-                        setTempLayers((prev) =>
-                            prev.map((l) => (l.id === id ? { ...l, color } : l))
-                        );
-                    }}
-                    onRemoveLayer={(id) => {
-                        setTempLayers((prev) => prev.filter((l) => l.id !== id));
-                    }}
-                    onClearAll={() => {
-                        setTempLayers([]);
-                        setSelectedTempFeature(null);
-                    }}
+                    onToggleVisibility={toggleLayerVisibility}
+                    onChangeColor={changeLayerColor}
+                    onRemoveLayer={removeLayer}
+                    onClearAll={clearAllLayers}
                     onZoomToLayer={(layer) => {
                         if (layer.bbox && layer.bbox.length === 4) {
                             map?.fitBounds(
@@ -1269,7 +1261,7 @@ export function MapWorkspacePage() {
                         }
                     }}
                     onAddLayer={(newLayer) => {
-                        setTempLayers((prev) => [...prev, newLayer]);
+                        addLayer(newLayer);
                         if (newLayer.bbox && newLayer.bbox.length === 4) {
                             map?.fitBounds(
                                 [
@@ -1280,11 +1272,7 @@ export function MapWorkspacePage() {
                             );
                         }
                     }}
-                    onClose={() => {
-                        setTempLayers([]);
-                        setTempLayersOpen(false);
-                        setSelectedTempFeature(null);
-                    }}
+                    onClose={() => setTempLayersOpen(false)}
                 />
             )}
 

@@ -605,6 +605,7 @@ class ServerFileItem(BaseModel):
 class ServerFileBrowseOut(BaseModel):
     current_path: str
     parent_path: Optional[str] = None
+    selected_path: Optional[str] = None
     items: list[ServerFileItem] = Field(default_factory=list)
 
 

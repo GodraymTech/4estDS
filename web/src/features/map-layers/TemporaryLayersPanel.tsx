@@ -103,7 +103,7 @@ export function TemporaryLayersPanel({
         </Space>
         <Space size={2}>
           {layers.length > 0 && (
-            <Tooltip title="清空" placement="bottom">
+            <Tooltip title="删除所有图层" placement="bottom">
               <Button
                 type="text"
                 size="small"
@@ -113,7 +113,7 @@ export function TemporaryLayersPanel({
               />
             </Tooltip>
           )}
-          <Tooltip title="关闭并清空" placement="bottom">
+          <Tooltip title="收起(不删除)" placement="bottom">
             <Button
               type="text"
               size="small"
@@ -477,6 +477,8 @@ function ImportLayerModal({
             setBrowserOpen(false);
           }}
           title="选择服务端矢量文件"
+          defaultPath={serverPath}
+          allowedExtensions={[".zip", ".shp", ".geojson", ".json", ".gpkg", ".kml", ".kmz", ".fgb"]}
         />
       )}
     </Modal>

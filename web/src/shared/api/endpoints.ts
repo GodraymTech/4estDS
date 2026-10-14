@@ -167,8 +167,13 @@ export const endpoints = {
 
   listAssets: (): Promise<AssetRow[]> => apiGet("/assets"),
 
-  browseServerFiles: (path?: string): Promise<ServerFileBrowseOut> =>
-    apiGet(`/assets/browse-files${path ? `?path=${encodeURIComponent(path)}` : ""}`),
+  browseServerFiles: (path?: string, extensions?: string): Promise<ServerFileBrowseOut> => {
+    const params = new URLSearchParams();
+    if (path) params.set("path", path);
+    if (extensions) params.set("extensions", extensions);
+    const qs = params.toString();
+    return apiGet(qs ? `/assets/browse-files?${qs}` : "/assets/browse-files");
+  },
 
   inspectAssetImage: (body: AssetInspectRequest): Promise<AssetInspectResult> =>
     apiPostJson("/assets/inspect-image", body),
