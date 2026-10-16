@@ -81,17 +81,19 @@ mhi-cli batch /mnt/data/ortho_survey/ \
 
 ### 3. `mhi-cli invasion` —— 互花米草外来入侵种连片面状监测
 
-针对潮间带草甸状大斑块蔓延特征，采用大尺度切片（2048px）保留宏观边缘上下文，提取面状轮廓多边形：
+针对潮间带草甸状大斑块蔓延特征，默认采用 2048px 上下文窗口，提取面状轮廓多边形：
 
 ```bash
 mhi-cli invasion path/to/spartina.tif \
   --output outputs/invasion_result \
   --min-area 10.0 \
-  --tile-size 2048 \
+  --tile-levels 3 \
+  --model-input-size 1024 \
   --export-format shp
 ```
 
-* **成果图层**：输出包含 `patch_id`、`area_m2`、`area_hm2`（公顷）、`perim_m` 属性的 ESRI Shapefile 矢量面，可直接导入 ArcGIS / QGIS 开展空间受灾面积核算。
+* **多层级上下文**：`--tile-levels 1/2/3` 对应 `2048`、`2048,5096`、`2048,5096,10192`；也可用 `--tile-sizes 2048,4096,8192` 自定义。每个窗口统一缩放到 `--model-input-size`（默认 1024）后推理。
+* **成果图层**：除最终 `*_spartina.shp` 外，每个有效层级都会导出 `*_spartina_level_N.shp`，并生成 `*_spartina_manifest.json` 记录窗口规划、参数与成果索引。最终图层的 `src_lvls` 字段标明斑块来自哪些层级。
 
 ---
 

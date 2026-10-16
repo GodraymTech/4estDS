@@ -23,7 +23,11 @@ class DetectionConfig(BaseModel):
 
 class InvasionConfig(BaseModel):
     weights: Optional[str] = ".4estDS/models/m08-spartina-yolo26l-seg.pt"
+    # tile_size 保留为旧配置兼容入口；未显式指定时使用 tile_levels 的标准映射。
     tile_size: int = 2048
+    tile_levels: int = Field(default=1, ge=1, le=3)
+    tile_sizes: Optional[list[int]] = None
+    model_input_size: int = Field(default=1024, gt=0)
     overlap_rate: float = 0.15
     min_patch_area_m2: float = 10.0
     conf_threshold: float = 0.30

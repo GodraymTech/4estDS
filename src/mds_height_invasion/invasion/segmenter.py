@@ -1,147 +1,452 @@
-"""互花米草大尺度连片斑块分割引擎 (SpartinaSegmenter).
+"""互花米草多层级切片分割引擎。
 
-面向沿海潮间带草甸连片蔓延特性，基于小样本微调 YOLO-Seg 深度学习模型，
-实现大尺度切片流式前向、全局二值掩膜拼合、形态学连通域重构与 GIS 面状矢量化导出.
-在未提供模型权重时支持优雅降级为 EXG 植被指数启发式基线.
+该模块把“观察范围”和“模型输入尺寸”分离：多个尺度的窗口提供不同
+上下文，但每个窗口都会以同一个 ``model_input_size`` 送入 YOLO-Seg。
+所有层级在一个任务中预先规划、复用同一个模型实例推理，并经由磁盘掩膜
+汇总，避免超大 GeoTIFF 在内存中分配整幅数组。
 """
 from __future__ import annotations
 
-import math
+import json
+import tempfile
+import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Iterable, List, Optional, Sequence
+
 import cv2
 import numpy as np
 import rasterio
-from rasterio.features import shapes
-from rasterio.windows import Window
+from rasterio.features import geometry_mask, shapes
+from rasterio.windows import Window, bounds as window_bounds, transform as window_transform
 from scipy.ndimage import binary_closing
-from shapely.geometry import shape, Polygon, MultiPolygon
+from shapely.geometry import MultiPolygon, Polygon, box, mapping, shape
+from shapely.strtree import STRtree
 from shapely.validation import make_valid
 
 from ..contracts import InvasionPatch
 from ..export.gis import export_invasion_patches
 from ..log import get_logger
 from ..utils.geo_calc import calculate_polygon_metrics
-from ..utils.raster_io import read_raster_metadata, compute_exg_index
+from ..utils.raster_io import compute_exg_index, read_raster_metadata
 
 log = get_logger("spartina_seg")
 
+DEFAULT_TILE_SIZES: tuple[int, ...] = (2048, 5096, 10192)
+MAX_TILE_LEVELS = 8  # provenance 掩膜以 uint8 位图记录来源层级。
+MASK_BLOCK_SIZE = 512
+MORPHOLOGY_KERNEL_SIZE = 5
+
+
+@dataclass(frozen=True)
+class InferenceLevel:
+    """一个上下文尺度及其已规划的有效窗口。"""
+
+    index: int
+    tile_size: int
+    windows: tuple[tuple[int, int, int, int], ...]
+
+
+@dataclass(frozen=True)
+class TileEvidence:
+    """给最终面要素回填模型置信度的轻量级切片证据。"""
+
+    geometry: Polygon
+    confidence: float
+
+
+@dataclass
+class SegmentationArtifacts:
+    """一次多层级分割任务产生的成果索引。"""
+
+    planned_levels: list[dict]
+    skipped_levels: list[dict]
+    level_vector_paths: dict[int, str]
+    final_vector_path: str
+    manifest_path: str
+
+
+def _parse_tile_sizes(tile_sizes: Sequence[int]) -> tuple[int, ...]:
+    """校验并稳定化自定义尺度，不依赖调用方的容器类型。"""
+    parsed: list[int] = []
+    for value in tile_sizes:
+        try:
+            size = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"切片尺度必须为正整数，当前值为: {value!r}") from exc
+        if size <= 0:
+            raise ValueError(f"切片尺度必须大于 0，当前值为: {size}")
+        if size not in parsed:
+            parsed.append(size)
+
+    if not parsed:
+        raise ValueError("至少需要一个切片尺度")
+    if len(parsed) > MAX_TILE_LEVELS:
+        raise ValueError(f"最多支持 {MAX_TILE_LEVELS} 个层级，当前为 {len(parsed)}")
+    return tuple(parsed)
+
+
+def resolve_tile_sizes(
+    *,
+    tile_levels: Optional[int] = None,
+    tile_sizes: Optional[Sequence[int]] = None,
+    tile_size: Optional[int] = None,
+) -> tuple[int, ...]:
+    """解析层级参数，并保留旧 ``tile_size`` 调用的兼容语义。"""
+    if tile_sizes is not None:
+        return _parse_tile_sizes(tile_sizes)
+    if tile_levels is not None:
+        if tile_levels < 1 or tile_levels > len(DEFAULT_TILE_SIZES):
+            raise ValueError(
+                f"tile_levels 必须在 1 到 {len(DEFAULT_TILE_SIZES)} 之间，当前为 {tile_levels}"
+            )
+        return DEFAULT_TILE_SIZES[:tile_levels]
+    if tile_size is not None:
+        return _parse_tile_sizes((tile_size,))
+    return (DEFAULT_TILE_SIZES[0],)
+
 
 class SpartinaSegmenter:
-    """互花米草连片斑块分割与面积量化器."""
+    """互花米草连片斑块多层级分割与 GIS 导出器。"""
 
     def __init__(
         self,
         weights_path: Optional[str | Path] = None,
-        tile_size: int = 2048,
+        tile_size: Optional[int] = None,
         overlap_rate: float = 0.15,
         min_patch_area_m2: float = 10.0,
         conf_threshold: float = 0.25,
         device: Optional[str] = None,
         enable_morphology: bool = True,
+        *,
+        tile_levels: Optional[int] = None,
+        tile_sizes: Optional[Sequence[int]] = None,
+        model_input_size: int = 1024,
     ):
-        """初始化互花米草分割引擎.
+        if not 0.0 <= float(overlap_rate) < 1.0:
+            raise ValueError(f"切片重叠率必须位于 [0, 1)，当前为 {overlap_rate}")
+        if int(model_input_size) <= 0:
+            raise ValueError("模型输入尺寸必须大于 0")
 
-        Args:
-            weights_path: YOLO-Seg 权重文件路径 (.pt)
-            tile_size: 大图切片推理尺寸 (默认 2048)
-            overlap_rate: 切片滑动窗口重叠率 (0.0 ~ 0.5)
-            min_patch_area_m2: 最小有效斑块面积过滤阈值 (平方米)
-            conf_threshold: 深度学习置信度门限
-            device: 运算设备 ('cuda', 'cpu' 或 None 自动探测)
-            enable_morphology: 是否启用形态学闭运算优化草甸孔洞
-        """
         self.weights_path = Path(weights_path) if weights_path else None
-        self.tile_size = int(tile_size)
+        self.tile_sizes = resolve_tile_sizes(
+            tile_levels=tile_levels,
+            tile_sizes=tile_sizes,
+            tile_size=tile_size,
+        )
+        self.tile_size = self.tile_sizes[0]  # 兼容旧调用方读取。
         self.overlap_rate = float(overlap_rate)
         self.min_patch_area_m2 = float(min_patch_area_m2)
         self.conf_threshold = float(conf_threshold)
         self.device = device
         self.enable_morphology = enable_morphology
+        self.model_input_size = int(model_input_size)
         self._model = None
+        self.last_artifacts: Optional[SegmentationArtifacts] = None
 
         if self.weights_path and self.weights_path.exists():
             log.info("加载 YOLO-Seg 深度学习分割模型: '{}'", self.weights_path)
             try:
                 from ultralytics import YOLO
+
                 self._model = YOLO(str(self.weights_path))
                 log.info("YOLO-Seg 模型加载成功，模型类别: {}", getattr(self._model, "names", {}))
-            except Exception as e:
-                log.warning("YOLO 模型加载异常: {}，将降级为光谱指数(EXG)启发式引擎", e)
-                self._model = None
+            except Exception as exc:
+                log.warning("YOLO 模型加载异常: {}，将降级为光谱指数(EXG)启发式引擎", exc)
         else:
             log.info("未提供有效模型权重，系统采用可见光光谱指数(EXG)启发式分割引擎作为基线")
 
-    def _generate_windows(self, width: int, height: int) -> List[Tuple[int, int, int, int]]:
-        """生成大尺度滑动切片窗口列表 [xmin, ymin, xmax, ymax]."""
-        # 若影像小于等于切片尺寸，直接单片处理
-        if width <= int(self.tile_size * 1.2) and height <= int(self.tile_size * 1.2):
-            return [(0, 0, width, height)]
-
-        stride = max(1, int(self.tile_size * (1.0 - self.overlap_rate)))
-        windows = []
-
+    def _generate_windows(self, width: int, height: int, tile_size: int) -> tuple[tuple[int, int, int, int], ...]:
+        """生成覆盖全图的窗口；小图只产生一个真实范围窗口。"""
+        if width <= 0 or height <= 0:
+            raise ValueError(f"影像尺寸必须为正数，当前为 {width}x{height}")
+        stride = max(1, int(round(tile_size * (1.0 - self.overlap_rate))))
+        windows: list[tuple[int, int, int, int]] = []
         y = 0
         while y < height:
-            h_len = min(self.tile_size, height - y)
+            y2 = min(y + tile_size, height)
             x = 0
             while x < width:
-                w_len = min(self.tile_size, width - x)
-                windows.append((x, y, x + w_len, y + h_len))
-                if x + w_len >= width:
+                x2 = min(x + tile_size, width)
+                windows.append((x, y, x2, y2))
+                if x2 >= width:
                     break
                 x += stride
-            if y + h_len >= height:
+            if y2 >= height:
                 break
             y += stride
+        return tuple(windows)
 
-        return windows
+    def build_inference_plan(self, width: int, height: int) -> tuple[list[InferenceLevel], list[dict]]:
+        """一次性规划全部层级，并消除跨层级等效窗口。"""
+        seen_windows: set[tuple[int, int, int, int]] = set()
+        levels: list[InferenceLevel] = []
+        skipped: list[dict] = []
+        for index, size in enumerate(self.tile_sizes, start=1):
+            all_windows = self._generate_windows(width, height, size)
+            unique_windows = tuple(window for window in all_windows if window not in seen_windows)
+            seen_windows.update(unique_windows)
+            if not unique_windows:
+                skipped.append({"index": index, "tile_size": size, "reason": "与较小层级窗口完全等效"})
+                continue
+            levels.append(InferenceLevel(index=index, tile_size=size, windows=unique_windows))
+        return levels, skipped
 
-    def _segment_tile_yolo(self, tile_bgr: np.ndarray) -> np.ndarray:
-        """对单个切片执行 YOLO-Seg 推理并返回二值掩膜 (H, W)."""
-        th, tw = tile_bgr.shape[:2]
-        if th <= 0 or tw <= 0:
-            return np.zeros((th, tw), dtype=np.uint8)
+    @staticmethod
+    def _align_canvas_mask_to_tile(canvas_mask: np.ndarray, tile_shape: tuple[int, int]) -> np.ndarray:
+        """把 letterbox 画布上的掩膜逆变换回原始窗口坐标。
 
-        # 快速植被信号探测 (如果全图几乎全黑或纯水无绿色，快速跳过节省计算)
-        b = tile_bgr[:, :, 0].astype(np.float32)
-        g = tile_bgr[:, :, 1].astype(np.float32)
-        r = tile_bgr[:, :, 2].astype(np.float32)
-        if np.max(g) < 20 and np.max(r) < 20:
-            return np.zeros((th, tw), dtype=np.uint8)
+        ultralytics 预测默认把窗口等比缩放并居中 letterbox 到 ``imgsz`` 画布，
+        ``masks.data`` 也停留在该画布上。这里按与 ultralytics ``scale_coords``
+        相同的等比增益裁掉 padding 后再重采样；方形窗口下 padding 为 0，
+        退化为直接缩放，与旧实现行为一致。
+        """
+        tile_height, tile_width = int(tile_shape[0]), int(tile_shape[1])
+        if tile_height <= 0 or tile_width <= 0:
+            return np.zeros((max(tile_height, 0), max(tile_width, 0)), dtype=np.uint8)
+
+        canvas_height, canvas_width = canvas_mask.shape[:2]
+        gain = min(canvas_height / tile_height, canvas_width / tile_width)
+        content_height = min(canvas_height, max(1, int(round(tile_height * gain))))
+        content_width = min(canvas_width, max(1, int(round(tile_width * gain))))
+        offset_y = max(0, (canvas_height - content_height) // 2)
+        offset_x = max(0, (canvas_width - content_width) // 2)
+        content = canvas_mask[offset_y : offset_y + content_height, offset_x : offset_x + content_width]
+        if content.size == 0:
+            return np.zeros((tile_height, tile_width), dtype=np.uint8)
+        if content.shape == (tile_height, tile_width):
+            return content.astype(np.uint8, copy=False)
+        return cv2.resize(content, (tile_width, tile_height), interpolation=cv2.INTER_NEAREST)
+
+    def _segment_tile_yolo(self, tile_bgr: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
+        """固定模型输入尺寸推理，再把掩膜逆变换回原窗口。"""
+        tile_height, tile_width = tile_bgr.shape[:2]
+        if tile_height <= 0 or tile_width <= 0:
+            return np.zeros((tile_height, tile_width), dtype=np.uint8), None
+        if np.max(tile_bgr[:, :, 1]) < 20 and np.max(tile_bgr[:, :, 2]) < 20:
+            return np.zeros((tile_height, tile_width), dtype=np.uint8), None
 
         results = self._model.predict(
             source=tile_bgr,
             conf=self.conf_threshold,
-            imgsz=min(self.tile_size, max(th, tw)),
+            imgsz=self.model_input_size,
             device=self.device,
             verbose=False,
         )
-
         if not results or results[0].masks is None or len(results[0].masks) == 0:
-            return np.zeros((th, tw), dtype=np.uint8)
+            return np.zeros((tile_height, tile_width), dtype=np.uint8), None
 
-        res = results[0]
-        # 聚合该切片内所有检测到的互花米草实例掩膜
-        masks_tensor = res.masks.data  # shape: (N, mask_h, mask_w)
-        combined_mask_t = (masks_tensor > 0.5).any(dim=0).cpu().numpy().astype(np.uint8)
+        result = results[0]
+        canvas_mask = (result.masks.data > 0.5).any(dim=0).cpu().numpy().astype(np.uint8)
+        combined = self._align_canvas_mask_to_tile(canvas_mask, (tile_height, tile_width))
+        confidence = None
+        if result.boxes is not None and len(result.boxes):
+            confidence = float(result.boxes.conf.max().item())
+        return combined, confidence
 
-        # 若输出掩膜尺寸与切片不一致，进行双线性/最近邻重采样对齐
-        mh, mw = combined_mask_t.shape
-        if (mh, mw) != (th, tw):
-            combined_mask = cv2.resize(combined_mask_t, (tw, th), interpolation=cv2.INTER_NEAREST)
-        else:
-            combined_mask = combined_mask_t
-
-        return combined_mask
-
-    def _segment_tile_exg(self, tile_rgb: np.ndarray) -> np.ndarray:
-        """基于可见光 EXG 超绿指数与自适应动态阈值的切片分割基线."""
+    @staticmethod
+    def _segment_tile_exg(tile_rgb: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
+        """基于 EXG 的无权重降级路径。"""
         exg = compute_exg_index(tile_rgb)
-        mean_v = float(np.mean(exg))
-        std_v = float(np.std(exg))
-        thresh = mean_v + 0.85 * std_v
-        return (exg > thresh).astype(np.uint8)
+        threshold = float(np.mean(exg) + 0.85 * np.std(exg))
+        return (exg > threshold).astype(np.uint8), None
+
+    @staticmethod
+    def _to_uint8(tile: np.ndarray) -> np.ndarray:
+        """用数据类型的稳定范围转换为 8 位图，避免按窗口最大值漂移。"""
+        if tile.dtype == np.uint8:
+            return tile
+        if np.issubdtype(tile.dtype, np.integer):
+            maximum = max(np.iinfo(tile.dtype).max, 1)
+            return np.clip(tile.astype(np.float32) * (255.0 / maximum), 0, 255).astype(np.uint8)
+        finite_max = float(np.nanmax(tile)) if tile.size else 0.0
+        scaled = tile * 255.0 if finite_max <= 1.0 else tile
+        return np.nan_to_num(np.clip(scaled, 0, 255), nan=0).astype(np.uint8)
+
+    @staticmethod
+    def _mask_profile(meta) -> dict:
+        return {
+            "driver": "GTiff",
+            "height": meta.height,
+            "width": meta.width,
+            "count": 1,
+            "dtype": "uint8",
+            "crs": meta.crs,
+            "transform": meta.transform,
+            "nodata": 0,
+            "tiled": True,
+            "blockxsize": MASK_BLOCK_SIZE,
+            "blockysize": MASK_BLOCK_SIZE,
+            "compress": "DEFLATE",
+            "BIGTIFF": "IF_SAFER",
+        }
+
+    def _close_mask_tiled(self, source_path: Path, output_path: Path, meta) -> Path:
+        """带 halo 的分块闭运算，避免整图掩膜进入内存。"""
+        halo = MORPHOLOGY_KERNEL_SIZE - 1
+        structure = np.ones((MORPHOLOGY_KERNEL_SIZE, MORPHOLOGY_KERNEL_SIZE), dtype=bool)
+        with rasterio.open(source_path) as source, rasterio.open(output_path, "w", **self._mask_profile(meta)) as target:
+            for _, core_window in source.block_windows(1):
+                x1 = max(0, int(core_window.col_off) - halo)
+                y1 = max(0, int(core_window.row_off) - halo)
+                x2 = min(meta.width, int(core_window.col_off + core_window.width) + halo)
+                y2 = min(meta.height, int(core_window.row_off + core_window.height) + halo)
+                expanded = Window(x1, y1, x2 - x1, y2 - y1)
+                closed = binary_closing(source.read(1, window=expanded).astype(bool), structure=structure).astype(np.uint8)
+                row_offset = int(core_window.row_off) - y1
+                col_offset = int(core_window.col_off) - x1
+                core = closed[
+                    row_offset : row_offset + int(core_window.height),
+                    col_offset : col_offset + int(core_window.width),
+                ]
+                target.write(core, 1, window=core_window)
+        return output_path
+
+    @staticmethod
+    def _polygonal(geometry):
+        """把 make_valid 的非面几何安全收敛为 Polygon / MultiPolygon。"""
+        if geometry.is_empty:
+            return None
+        if isinstance(geometry, (Polygon, MultiPolygon)):
+            return geometry
+        polygons = [part for part in getattr(geometry, "geoms", ()) if isinstance(part, (Polygon, MultiPolygon))]
+        if not polygons:
+            return None
+        flattened = [poly for part in polygons for poly in (part.geoms if isinstance(part, MultiPolygon) else [part])]
+        return MultiPolygon(flattened)
+
+    @staticmethod
+    def _tile_evidence_geometry(window: tuple[int, int, int, int], transform) -> Polygon:
+        x1, y1, x2, y2 = window
+        return Polygon([transform * (x1, y1), transform * (x2, y1), transform * (x2, y2), transform * (x1, y2)])
+
+    @staticmethod
+    def _build_evidence_index(evidence: Sequence[TileEvidence]):
+        if not evidence:
+            return None, []
+        return STRtree([item.geometry for item in evidence]), list(evidence)
+
+    @staticmethod
+    def _evidence_confidence(geometry, tree, evidence: Sequence[TileEvidence]) -> Optional[float]:
+        if tree is None:
+            return None
+        indexes = tree.query(geometry, predicate="intersects")
+        values = [evidence[int(index)].confidence for index in indexes if evidence[int(index)].geometry.intersects(geometry)]
+        return max(values) if values else None
+
+    @staticmethod
+    def _levels_from_bitset(bitset: int) -> str:
+        return ",".join(str(index + 1) for index in range(MAX_TILE_LEVELS) if bitset & (1 << index))
+
+    def _attach_source_levels(self, patches: Sequence[InvasionPatch], provenance_path: Path) -> None:
+        """单次扫描来源层级位图，为每个最终面回填真实覆盖过的层级。
+
+        代价与影像面积成正比，而不是与「面数 x 影像块数」成正比：逐块遍历
+        provenance，只对本块相交的候选面做几何栅格化，100000×100000 级影像
+        也不会为单个大斑块一次性读取整图。
+        """
+        if not patches:
+            return
+        geometries = [patch.polygon_geo for patch in patches]
+        tree = STRtree(geometries)
+        bitsets = [0] * len(geometries)
+
+        with rasterio.open(provenance_path) as provenance:
+            for _, block_window in provenance.block_windows(1):
+                block_geometry = box(*window_bounds(block_window, provenance.transform))
+                candidate_indexes = tree.query(block_geometry, predicate="intersects")
+                if not len(candidate_indexes):
+                    continue
+                values = provenance.read(1, window=block_window)
+                if not values.any():
+                    continue
+
+                block_transform = window_transform(block_window, provenance.transform)
+                for raw_index in candidate_indexes:
+                    index = int(raw_index)
+                    inside = geometry_mask(
+                        [mapping(geometries[index])],
+                        out_shape=values.shape,
+                        transform=block_transform,
+                        invert=True,
+                    )
+                    covered = values[inside]
+                    if covered.size:
+                        bitsets[index] |= int(np.bitwise_or.reduce(covered, initial=0))
+
+        for patch, bitset in zip(patches, bitsets):
+            patch.properties["src_lvls"] = self._levels_from_bitset(bitset)
+
+    def _vectorize_mask(
+        self,
+        mask_path: Path,
+        meta,
+        *,
+        source_levels: Optional[str] = None,
+        evidence: Sequence[TileEvidence] = (),
+    ) -> List[InvasionPatch]:
+        """以 GDAL 流式扫描临时掩膜，避免 materialize 整幅 mask。"""
+        evidence_tree, evidence_items = self._build_evidence_index(evidence)
+        patches: list[InvasionPatch] = []
+        engine = "YOLO-Seg" if self._model is not None else "EXG-Baseline"
+        with rasterio.open(mask_path) as source:
+            for geom_dict, value in shapes(rasterio.band(source, 1), mask=rasterio.band(source, 1), transform=source.transform):
+                if value != 1:
+                    continue
+                raw_geometry = shape(geom_dict)
+                if not raw_geometry.is_valid:
+                    raw_geometry = make_valid(raw_geometry)
+                raw_geometry = self._polygonal(raw_geometry)
+                if raw_geometry is None:
+                    continue
+                area_m2, perimeter_m, shape_index = calculate_polygon_metrics(raw_geometry, meta.crs)
+                if area_m2 < self.min_patch_area_m2:
+                    continue
+
+                confidence = self._evidence_confidence(raw_geometry, evidence_tree, evidence_items)
+                patches.append(
+                    InvasionPatch(
+                        patch_id=f"SP_{len(patches) + 1:04d}",
+                        species="互花米草 (Spartina alterniflora)",
+                        confidence=round(confidence or 0.0, 4),
+                        area_m2=round(area_m2, 2),
+                        area_hm2=round(area_m2 / 10000.0, 4),
+                        perimeter_m=round(perimeter_m, 2),
+                        polygon_geo=raw_geometry,
+                        properties={
+                            "shape_idx": round(shape_index, 3),
+                            "engine": engine,
+                            "src_lvls": source_levels or "",
+                            "conf_mode": "tile_max" if self._model is not None else "baseline",
+                        },
+                    )
+                )
+        return patches
+
+    def _merge_level_masks(
+        self,
+        level_masks: Iterable[tuple[InferenceLevel, Path]],
+        final_mask_path: Path,
+        provenance_path: Path,
+        meta,
+    ) -> None:
+        """像素并集最终掩膜，并以位图记录每个像素来自哪些层级。"""
+        with rasterio.open(final_mask_path, "w+", **self._mask_profile(meta)) as final_mask, rasterio.open(
+            provenance_path, "w+", **self._mask_profile(meta)
+        ) as provenance:
+            for level, level_mask_path in level_masks:
+                bit = 1 << (level.index - 1)
+                with rasterio.open(level_mask_path) as level_mask:
+                    for _, window in level_mask.block_windows(1):
+                        present = level_mask.read(1, window=window) > 0
+                        if not np.any(present):
+                            continue
+                        existing_mask = final_mask.read(1, window=window)
+                        existing_provenance = provenance.read(1, window=window)
+                        existing_mask[present] = 1
+                        existing_provenance[present] |= bit
+                        final_mask.write(existing_mask, 1, window=window)
+                        provenance.write(existing_provenance, 1, window=window)
 
     def segment_image(
         self,
@@ -149,127 +454,144 @@ class SpartinaSegmenter:
         output_dir: str | Path,
         export_format: str = "shp",
     ) -> List[InvasionPatch]:
-        """对无人机正射遥感影像执行大尺度互花米草斑块解译与空间矢量导出.
-
-        Args:
-            image_path: 正射影像文件路径 (.tif)
-            output_dir: 结果矢量导出目标目录
-            export_format: 导出格式 ('shp' 或 'geojson')
-
-        Returns:
-            List[InvasionPatch]: 解译出的互花米草斑块领域契约对象列表
-        """
-        img_p = Path(image_path)
-        out_d = Path(output_dir)
-        out_d.mkdir(parents=True, exist_ok=True)
-
-        meta = read_raster_metadata(img_p)
-        log.info(
-            "开始互花米草遥感斑块解译: 输入='{}' 尺寸={}x{} GSD={:.3f}m 覆盖面积={:.2f}hm² 最小斑块门限={:.1f}m²",
-            img_p.name, meta.width, meta.height, meta.gsd_x_m, meta.coverage_area_hm2, self.min_patch_area_m2
-        )
-
-        windows = self._generate_windows(meta.width, meta.height)
-        log.info("大尺度切片规划完成: 总切片数={} (tile_size={}, overlap={:.1%})",
-                 len(windows), self.tile_size, self.overlap_rate)
-
-        # 全局二值累加掩膜 (uint8, 0 或 1)
-        global_mask = np.zeros((meta.height, meta.width), dtype=np.uint8)
-
-        with rasterio.open(img_p) as src:
-            for idx, (x1, y1, x2, y2) in enumerate(windows, 1):
-                w_w = x2 - x1
-                w_h = y2 - y1
-                win = Window(x1, y1, w_w, w_h)
-
-                # 读取 RGB 3波段数据
-                bands_count = min(3, src.count)
-                tile_raw = src.read(list(range(1, bands_count + 1)), window=win)
-
-                if bands_count < 3:
-                    # 单波段或双波段灰度补充
-                    tile_rgb = np.repeat(tile_raw[:1], 3, axis=0)
-                else:
-                    tile_rgb = tile_raw[:3]
-
-                # 转换为 (H, W, C) uint8
-                tile_h_w_c = np.transpose(tile_rgb, (1, 2, 0))
-                if tile_h_w_c.dtype != np.uint8:
-                    # 归一化为 uint8
-                    max_val = np.max(tile_h_w_c)
-                    if max_val > 0:
-                        tile_h_w_c = np.clip(tile_h_w_c / max_val * 255.0, 0, 255).astype(np.uint8)
-                    else:
-                        tile_h_w_c = tile_h_w_c.astype(np.uint8)
-
-                # 推理二值掩膜
-                if self._model is not None:
-                    # YOLO-Seg (输入 BGR)
-                    tile_bgr = cv2.cvtColor(tile_h_w_c, cv2.COLOR_RGB2BGR)
-                    tile_mask = self._segment_tile_yolo(tile_bgr)
-                else:
-                    # EXG 启发式基线
-                    tile_mask = self._segment_tile_exg(tile_h_w_c)
-
-                # 将局部切片掩膜按位或合入全局全景二值图
-                global_mask[y1:y2, x1:x2] |= tile_mask
-
-        # 形态学闭运算填补草甸内部微小空洞，使斑块边界更平滑自然
-        if self.enable_morphology and np.any(global_mask):
-            struct = np.ones((5, 5), dtype=bool)
-            global_mask = binary_closing(global_mask.astype(bool), structure=struct).astype(np.uint8)
-
-        # 基于仿射矩阵进行地理空间多边形矢量化
-        patch_records: List[InvasionPatch] = []
-        mask_shapes = shapes(global_mask, mask=(global_mask == 1), transform=meta.transform)
-
-        patch_idx = 1
-        for geom_dict, val in mask_shapes:
-            if val != 1:
-                continue
-
-            raw_poly = shape(geom_dict)
-            if not raw_poly.is_valid:
-                raw_poly = make_valid(raw_poly)
-
-            # 计算多边形精确物理指标
-            area_m2, perimeter_m, shape_idx = calculate_polygon_metrics(raw_poly, meta.crs)
-
-            # 过滤小于设定阈值的离散微小噪点斑块
-            if area_m2 < self.min_patch_area_m2:
-                continue
-
-            area_hm2 = area_m2 / 10000.0
-            confidence = 0.92 if self._model is not None else 0.80
-
-            patch_records.append(
-                InvasionPatch(
-                    patch_id=f"SP_{patch_idx:04d}",
-                    species="互花米草 (Spartina alterniflora)",
-                    confidence=confidence,
-                    area_m2=round(area_m2, 2),
-                    area_hm2=round(area_hm2, 4),
-                    perimeter_m=round(perimeter_m, 2),
-                    polygon_geo=raw_poly,
-                    properties={
-                        "shape_index": round(shape_idx, 3),
-                        "model_engine": "YOLO-Seg" if self._model is not None else "EXG-Baseline",
-                    },
-                )
-            )
-            patch_idx += 1
-
-        total_inv_area_hm2 = sum(p.area_hm2 for p in patch_records)
-        inv_ratio = (total_inv_area_hm2 / max(1e-5, meta.coverage_area_hm2)) * 100.0
+        """执行一次多层级分割任务，返回最终融合后的斑块。"""
+        image = Path(image_path)
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        meta = read_raster_metadata(image)
+        levels, skipped_levels = self.build_inference_plan(meta.width, meta.height)
+        if not levels:
+            raise RuntimeError("没有可执行的推理层级")
 
         log.info(
-            "互花米草解译完成: 检出有效蔓延大斑块数={} 累计入侵面积={:.4f}hm² 样区受害率={:.2f}%",
-            len(patch_records), total_inv_area_hm2, inv_ratio
+            "开始互花米草多层级解译: 输入='{}' 尺寸={}x{} GSD={:.3f}m 覆盖面积={:.2f}hm² 层级={} 模型输入={}px",
+            image.name, meta.width, meta.height, meta.gsd_x_m, meta.coverage_area_hm2,
+            [(level.index, level.tile_size, len(level.windows)) for level in levels], self.model_input_size,
         )
+        if skipped_levels:
+            log.info("跳过等效层级: {}", skipped_levels)
 
-        # 导出 Shapefile / GeoJSON 矢量图层
+        level_vector_paths: dict[int, str] = {}
+        level_masks: list[tuple[InferenceLevel, Path]] = []
+        all_evidence: list[TileEvidence] = []
         crs_wkt = meta.crs.to_wkt() if meta.crs else None
-        target_vec = out_d / f"{img_p.stem}_spartina"
-        export_invasion_patches(patch_records, target_vec, crs_wkt=crs_wkt, export_format=export_format)
+        timings: dict[str, float] = {}
+        t_task = time.perf_counter()
 
-        return patch_records
+        with tempfile.TemporaryDirectory(prefix=f".{image.stem}_mhi_mask_", dir=output) as temp_dir_name:
+            temp_dir = Path(temp_dir_name)
+            with rasterio.open(image) as source:
+                bands_count = min(3, source.count)
+                read_indexes = list(range(1, bands_count + 1))
+                for level in levels:
+                    t_level = time.perf_counter()
+                    raw_mask_path = temp_dir / f"level_{level.index}_raw.tif"
+                    evidence: list[TileEvidence] = []
+                    total_windows = len(level.windows)
+                    progress_step = max(1, total_windows // 10)
+                    with rasterio.open(raw_mask_path, "w+", **self._mask_profile(meta)) as level_mask:
+                        for done, (x1, y1, x2, y2) in enumerate(level.windows, start=1):
+                            window = Window(x1, y1, x2 - x1, y2 - y1)
+                            tile = source.read(read_indexes, window=window)
+                            if bands_count < 3:
+                                tile = np.repeat(tile[:1], 3, axis=0)
+                            tile_rgb = self._to_uint8(np.transpose(tile[:3], (1, 2, 0)))
+                            if self._model is not None:
+                                tile_mask, confidence = self._segment_tile_yolo(cv2.cvtColor(tile_rgb, cv2.COLOR_RGB2BGR))
+                            else:
+                                tile_mask, confidence = self._segment_tile_exg(tile_rgb)
+                            if done % progress_step == 0 or done == total_windows:
+                                log.info(
+                                    "层级 {} 进度: {}/{} 窗口, 已用 {:.1f}s",
+                                    level.index, done, total_windows, time.perf_counter() - t_level,
+                                )
+                            if not np.any(tile_mask):
+                                continue
+                            existing = level_mask.read(1, window=window)
+                            np.maximum(existing, tile_mask, out=existing)
+                            level_mask.write(existing, 1, window=window)
+                            if confidence is not None:
+                                evidence.append(TileEvidence(
+                                    geometry=self._tile_evidence_geometry((x1, y1, x2, y2), meta.transform),
+                                    confidence=confidence,
+                                ))
+                    timings[f"level_{level.index}_inference"] = time.perf_counter() - t_level
+
+                    t_morph = time.perf_counter()
+                    processed_mask_path = raw_mask_path
+                    if self.enable_morphology:
+                        processed_mask_path = self._close_mask_tiled(raw_mask_path, temp_dir / f"level_{level.index}_closed.tif", meta)
+                    timings[f"level_{level.index}_morphology"] = time.perf_counter() - t_morph
+
+                    t_vector = time.perf_counter()
+                    level_masks.append((level, processed_mask_path))
+                    all_evidence.extend(evidence)
+                    level_patches = self._vectorize_mask(processed_mask_path, meta, source_levels=str(level.index), evidence=evidence)
+                    saved_level_path = export_invasion_patches(
+                        level_patches, output / f"{image.stem}_spartina_level_{level.index}",
+                        crs_wkt=crs_wkt, export_format=export_format,
+                    )
+                    level_vector_paths[level.index] = str(saved_level_path)
+                    timings[f"level_{level.index}_vectorize_export"] = time.perf_counter() - t_vector
+                    log.info(
+                        "层级 {} 完成: context={}px 窗口={} 输出斑块={} 耗时: 推理={:.1f}s 形态学={:.1f}s 矢量化导出={:.1f}s",
+                        level.index, level.tile_size, len(level.windows), len(level_patches),
+                        timings[f"level_{level.index}_inference"],
+                        timings[f"level_{level.index}_morphology"],
+                        timings[f"level_{level.index}_vectorize_export"],
+                    )
+
+            final_mask_path = temp_dir / "final_mask.tif"
+            provenance_path = temp_dir / "final_provenance.tif"
+            t_merge = time.perf_counter()
+            self._merge_level_masks(level_masks, final_mask_path, provenance_path, meta)
+            timings["merge_masks"] = time.perf_counter() - t_merge
+
+            t_final = time.perf_counter()
+            final_patches = self._vectorize_mask(final_mask_path, meta, evidence=all_evidence)
+            timings["final_vectorize"] = time.perf_counter() - t_final
+
+            t_levels = time.perf_counter()
+            self._attach_source_levels(final_patches, provenance_path)
+            timings["final_source_levels"] = time.perf_counter() - t_levels
+
+            t_export = time.perf_counter()
+            saved_final_path = export_invasion_patches(
+                final_patches, output / f"{image.stem}_spartina", crs_wkt=crs_wkt, export_format=export_format,
+            )
+            timings["final_export"] = time.perf_counter() - t_export
+        timings["total"] = time.perf_counter() - t_task
+
+        total_area_hm2 = sum(item.area_hm2 for item in final_patches)
+        ratio = total_area_hm2 / max(meta.coverage_area_hm2, 1e-5) * 100.0
+        manifest_path = output / f"{image.stem}_spartina_manifest.json"
+        manifest = {
+            "image": str(image),
+            "image_size_px": [meta.width, meta.height],
+            "model_input_size": self.model_input_size,
+            "overlap_rate": self.overlap_rate,
+            "configured_tile_sizes": list(self.tile_sizes),
+            "planned_levels": [
+                {"index": level.index, "tile_size": level.tile_size, "window_count": len(level.windows)}
+                for level in levels
+            ],
+            "skipped_levels": skipped_levels,
+            "level_vector_paths": level_vector_paths,
+            "final_vector_path": str(saved_final_path),
+            "final_patch_count": len(final_patches),
+            "final_area_hm2": round(total_area_hm2, 4),
+            "timings_seconds": {name: round(value, 2) for name, value in timings.items()},
+        }
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.last_artifacts = SegmentationArtifacts(
+            planned_levels=manifest["planned_levels"],
+            skipped_levels=skipped_levels,
+            level_vector_paths=level_vector_paths,
+            final_vector_path=str(saved_final_path),
+            manifest_path=str(manifest_path),
+        )
+        log.info(
+            "互花米草多层级解译完成: 有效斑块={} 累计面积={:.4f}hm² 样区受害率={:.2f}% 总耗时={:.1f}s",
+            len(final_patches), total_area_hm2, ratio, timings["total"],
+        )
+        return final_patches

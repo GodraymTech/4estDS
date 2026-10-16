@@ -27,7 +27,7 @@ def run_batch_inference(
     # 互花米草入侵种联动参数
     check_invasion: bool = False,
     invasion_weights: Optional[str | Path] = None,
-    invasion_tile_size: int = 2048,
+    invasion_scale_options: Optional[dict] = None,
     min_invasion_area_m2: float = 10.0,
     # 选项
     file_glob: str = "*.tif",
@@ -65,9 +65,17 @@ def run_batch_inference(
         inv_w = invasion_weights or config.invasion.weights
         spartina_segmenter = SpartinaSegmenter(
             weights_path=inv_w,
-            tile_size=invasion_tile_size or config.invasion.tile_size,
             min_patch_area_m2=min_invasion_area_m2 or config.invasion.min_patch_area_m2,
             conf_threshold=config.invasion.conf_threshold,
+            **(
+                invasion_scale_options
+                or {
+                    "tile_sizes": config.invasion.tile_sizes,
+                    "tile_levels": None if config.invasion.tile_sizes else config.invasion.tile_levels,
+                    "model_input_size": config.invasion.model_input_size,
+                    "overlap_rate": config.invasion.overlap_rate,
+                }
+            ),
         )
 
     summaries: List[RunSummary] = []

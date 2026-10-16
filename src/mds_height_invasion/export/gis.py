@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import List, Optional
+import json
 import geopandas as gpd
 import pandas as pd
 from shapely.geometry import Point, Polygon
@@ -88,14 +89,22 @@ def export_invasion_patches(
     geometries = []
 
     for p in patches:
-        records.append({
+        record = {
             "patch_id": p.patch_id,
             "species": p.species,
             "confidence": round(p.confidence, 3),
             "area_m2": round(p.area_m2, 2),
             "area_hm2": round(p.area_hm2, 4),
             "perim_m": round(p.perimeter_m, 2),
-        })
+        }
+        # 允许分割器添加来源层级、融合策略等可追溯字段。
+        for key, value in p.properties.items():
+            if key in record:
+                continue
+            if isinstance(value, (list, tuple, dict)):
+                value = json.dumps(value, ensure_ascii=False)
+            record[key] = value
+        records.append(record)
         geometries.append(p.polygon_geo)
 
     gdf = gpd.GeoDataFrame(records, geometry=geometries, crs=crs_wkt or "EPSG:4326")

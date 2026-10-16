@@ -28,13 +28,13 @@
    - 3.7 生态数据报告与 GIS 成果输出模块 (`report/`, `export/`)
 4. **第 4 章 核心工作流与详细流程图**
    - 4.1 单木识别与冠幅量化一体化流程
-   - 4.2 互花米草大尺度切片分割与 Mask 拼合流程
+   - 4.2 互花米草多层级切片分割与全景掩膜融合流程
    - 4.3 大规模数据批处理与综合报告编制流程
    - 4.4 系统环境自检与硬件状态巡检流程
 5. **第 5 章 命令行接口 (CLI) 规格设计**
    - 5.1 CLI 命令集总览表
    - 5.2 `mhi-cli infer` 单木高精度识别与冠幅量化命令
-   - 5.3 `mhi-cli invasion` 互花米草斑块分割命令
+   - 5.3 `mhi-cli invasion` 互花米草多层级斑块分割命令
    - 5.4 `mhi-cli batch` 大规模遥感数据批处理命令
    - 5.5 `mhi-cli assess` 单景综合生态核查命令
    - 5.6 `mhi-cli info` 系统计算环境自检命令
@@ -45,7 +45,7 @@
 7. **第 7 章 核心算法原理与数学逻辑**
    - 7.1 大尺度遥感影像滑动窗口切片与跨边界 NMS 聚合算法
    - 7.2 单木冠幅投影几何特征提取与林冠覆盖度量化算法
-   - 7.3 小样本微调 YOLO-Seg 连片草甸分割与全景掩膜拼合算法
+   - 7.3 多层级空间上下文自适应规划与超大尺度掩膜布尔融合算法
    - 7.4 可见光超绿指数 (EXG) 与动态阈值启发式预筛算法
    - 7.5 仿射变换物理面积计算与景观形状指数算法
 8. **第 8 章 领域数据模型与配置体系**
@@ -172,12 +172,13 @@ src/mds_height_invasion/
 ├── config.py                 # Pydantic 集中式应用配置管理器
 ├── contracts.py              # 领域核心实体与数据契约定义
 ├── log.py                    # Loguru 结构化日志与链路追踪引擎
-├── core/                     # 单木微观目标感知核心子包
+├── core/                     # 单木微观目标感知与树冠形态子包
 │   ├── detector.py           # YOLO 单木目标检测器
 │   ├── tiler.py              # 大图滑动窗口切片器与跨边界 NMS
+│   ├── crown.py              # 单木冠幅几何量化与林冠覆盖度测算器 (TreeCrownEstimator)
 │   └── nms_advanced.py       # 高级 Soft-NMS 与距离矩阵运算
 ├── invasion/                 # 外来入侵种 (互花米草) 宏观解译子包
-│   ├── segmenter.py          # YOLO-Seg 大尺度切片斑块分割引擎
+│   ├── segmenter.py          # 多层级切片推理与大尺度连片斑块分割引擎 (SpartinaSegmenter)
 │   └── dataset_prep.py       # 小样本切片数据集制作与样本增广
 ├── utils/                    # 底层空间几何与栅格支撑子包
 │   ├── geo_calc.py           # 像元 GSD、多边形面积周长及形状指数计算
@@ -204,7 +205,7 @@ src/mds_height_invasion/
   提供成对 IoU 矩阵计算与软非极大值抑制（Soft-NMS），在密集林冠交错区域利用高斯权重衰减有效降低紧邻双株的漏检率。
 
 ### 3.3 单木冠幅形态与林分结构量化模块 (`core/`, `utils/`)
-* **`crown_geometry` 与几何解算**：
+* **`crown.py (TreeCrownEstimator)` 与几何解算**：
   单木冠幅形态解算的核心算法。将像素检测框结合遥感影像仿射变换矩阵（Affine Transform）与像元地面物理分辨率（GSD），投影变换为地理空间树冠外接矩形与冠幅投影多边形。
 * **单木冠幅物理面积与长短轴测算**：
   精确计算单木冠幅水平投影物理面积（$m^2$）、冠幅横向延展宽度（$m$）与纵向延展长度（$m$），建立单木几何观测实体。
@@ -213,7 +214,11 @@ src/mds_height_invasion/
 
 ### 3.4 外来入侵种 (互花米草) 斑块分割模块 (`invasion/`)
 * **`segmenter.py (SpartinaSegmenter)`**：
-  针对沿海滩涂互花米草大面积连片蔓延、边缘曲折的特征，基于 2048 像素大尺度切片进行微调 YOLO-Seg 深度学习前向推理；将局部掩膜按位或合成为全景二值掩膜，利用形态学拓扑修复消除内部空洞，并基于仿射变换执行面状矢量化。
+  外来入侵种大尺度斑块分割的核心引擎，全面支持**多层级空间上下文切片推理**：
+  1. **空间上下文金字塔**：针对潮间带草甸连片蔓延且边缘犬牙交错的特征，支持多层级多尺度窗口规划（默认三层级：Level 1 为 2048px，Level 2 为 5096px，Level 3 为 10192px，并支持 1~8 层自适应或自定义尺度列表）；
+  2. **单模型流式等比缩放推理**：所有尺度窗口统一等比缩放并居中 Letterbox 填入模型输入画布（如 1024px），推理后精准裁切 Padding 并重采样逆映射回原始地理像素坐标，彻底杜绝大图边缘条带及非方形切片畸变；
+  3. **超大图磁盘流式 GeoTIFF 掩膜架构**：针对 100,000×100,000 像素级超大幅面遥感影像，彻底摒弃全图 NumPy 内存数组，采用分块读写磁盘临时压缩 GeoTIFF 掩膜机制，实现零内存溢出（OOM）的高通量稳健处理；
+  4. **像素并集布尔融合与全链路可追溯**：各层级独立执行形态学拓扑闭运算并导出单层矢量图层；通过像素级按位或（Boolean OR Union）合并为全景最终掩膜，并以位图严格记录每个斑块的来源层级（`src_lvls`，如 `"1,3"`）与最高关联置信度（`conf_mode=tile_max`），同步输出包含切片规划与跳过详情的 `_manifest.json` 全要素清单。
 * **`dataset_prep.py`**：
   小样本遥感切片数据集制作工具。支持从正射原图与标注矢量中定向裁剪包含过渡边缘带的高质量切片，并自动生成标准化 YOLO-Seg 格式标注文件。
 
@@ -270,40 +275,51 @@ flowchart TD
     ExportVector --> End([结束: 返回 RunSummary 成果模型])
 ```
 
-### 4.2 互花米草大尺度切片分割与 Mask 拼合流程
+### 4.2 互花米草多层级切片分割与全景掩膜融合流程
 
 ```mermaid
 flowchart TD
     Start([开始: 载入待核查潮间带遥感大图]) --> Meta[提取仿射矩阵与像元分辨率 GSD]
-    Meta --> InitMask[初始化全图全景二值掩膜缓冲区: uint8]
-    GridPlan --> WindowLoop[读取局部切片 RGB 像元]
-    InitMask --> GridPlan[规划大尺度切片矩阵: tile_size=2048px, overlap=15%]
+    Meta --> PlanLevels[多层级窗口规划: resolve_tile_sizes 规划 1~8 层滑动切片]
+    PlanLevels --> DedupWindows[跨层级窗口去重: 自动跳过超小图完全一致的等效大窗口]
+    DedupWindows --> InitTempMasks[初始化输出目录临时分块 GeoTIFF 掩膜: 每层独立]
     
-    WindowLoop --> PreScreen{EXG快速粗筛: 是否存在植被信号?}
-    PreScreen -- 纯水体/无植被 --> SkipTile[快速跳过该切片]
-    PreScreen -- 存在植被特征 --> SegEngine{是否配置微调 YOLO-Seg 权重?}
+    InitTempMasks --> LevelLoop[遍历各有效层级: Level 1..L]
+    LevelLoop --> WindowLoop[流式读取局部切片 RGB 像元]
+    WindowLoop --> Letterbox[等比缩放并居中 Letterbox 映射至 model_input_size]
     
-    SegEngine -- 是 --> YoloSeg[YOLO-Seg 实例分割模型前向推理]
+    Letterbox --> SegEngine{是否配置微调 YOLO-Seg 权重?}
+    SegEngine -- 是 --> YoloSeg[单模型实例流式前向推理预测]
     SegEngine -- 否 --> ExgSeg[EXG 植被指数与动态阈值启发式基线]
     
-    YoloSeg --> ExtractMask[提取切片内各多边形掩膜张量]
-    ExgSeg --> ExtractMask
-    ExtractMask --> StitchMask[按位或逻辑运算贴合进全局全景掩膜]
-    SkipTile --> CheckNext{遍历所有切片?}
-    StitchMask --> CheckNext
-    CheckNext -- 否 --> WindowLoop
-    CheckNext -- 是 --> Morph[形态学闭运算: 消除草甸细小空洞与噪点]
+    YoloSeg --> Unletterbox[逆变换: 裁剪 Padding 并重采样还原至窗口原始像素坐标]
+    ExgSeg --> Unletterbox
+    Unletterbox --> WriteLevelMask[按块流式写入当前层级磁盘 GeoTIFF 临时掩膜]
+    Unletterbox --> SaveEvidence[记录切片空间多边形与实例最高置信度 Evidence]
     
-    Morph --> RasterToVector[rasterio.features.shapes: 全局掩膜轮廓矢量化]
-    RasterToVector --> GeoMetrics[calculate_polygon_metrics: 计算物理面积/周长/景观形状指数]
+    WriteLevelMask --> CheckWin{当前层级窗口遍历完成?}
+    CheckWin -- 否 --> WindowLoop
+    CheckWin -- 是 --> LevelMorph[分块形态学闭运算平滑草甸空洞]
+    LevelMorph --> ExportLevelVec[矢量化当前层级并导出独立矢量: _spartina_level_L.shp]
+    
+    ExportLevelVec --> CheckLevel{所有层级遍历完成?}
+    CheckLevel -- 否 --> LevelLoop
+    CheckLevel -- 是 --> MergeMasks[像素并集布尔融合: 按位或合并为 final_mask.tif]
+    MergeMasks --> GenProvenance[来源层级位图生成: 记录每个像元来源层级 provenance.tif]
+    
+    GenProvenance --> StreamVector[GDAL 流式分块矢量化: 提取连片大斑块多边形]
+    StreamVector --> GeoMetrics[几何度量计算: 真实物理面积/周长/景观形状指数]
     GeoMetrics --> FilterNoise{斑块面积 >= min_patch_area_m2?}
-    FilterNoise -- 否 (细小孤立碎斑) --> Drop[剔除噪点]
-    FilterNoise -- 是 (有效大斑块) --> Keep[构建 InvasionPatch 契约对象]
-    Drop --> CheckAllPoly{多边形遍历完毕?}
-    Keep --> CheckAllPoly
-    CheckAllPoly -- 否 --> GeoMetrics
-    CheckAllPoly -- 是 --> SaveVector[export_invasion_patches: 导出 Shapefile 图层]
-    SaveVector --> End([结束: 返回互花米草入侵斑块列表与总面积统计])
+    FilterNoise -- 否 --> Drop[剔除碎小孤立噪点]
+    FilterNoise -- 是 --> AttachAttrs[关联属性: 回填 src_lvls 来源层级与 conf_mode=tile_max]
+    
+    Drop --> CheckPoly{所有斑块遍历完毕?}
+    AttachAttrs --> CheckPoly
+    CheckPoly -- 否 --> GeoMetrics
+    CheckPoly -- 是 --> SaveFinalVec[导出最终融合矢量图层: _spartina.shp / .geojson]
+    SaveFinalVec --> GenManifest[生成任务全要素清单: _spartina_manifest.json]
+    GenManifest --> CleanTemp[安全自动清理磁盘临时 GeoTIFF 掩膜]
+    CleanTemp --> End([结束: 返回最终多层级斑块成果与受灾面积统计])
 ```
 
 ### 4.3 大规模数据批处理与综合报告编制流程
@@ -356,9 +372,9 @@ flowchart TD
 | 命令 | 完整调用语法 | 核心功能说明 | 适用业务场景 |
 | :--- | :--- | :--- | :--- |
 | **`mhi-cli infer`** | `mhi-cli infer [IMAGE] [OPTIONS]` | 单景影像红树林单木高精度识别与冠幅形态量化 | 单景正射影像的植株计数、密度测算与冠幅覆盖率分析 |
-| **`mhi-cli invasion`** | `mhi-cli invasion [IMAGE] [OPTIONS]` | 互花米草（外来入侵种）连片面状斑块自动识别与面积量化 | 潮滩互花米草蔓延监测、清割治理前后的面积核定 |
+| **`mhi-cli invasion`** | `mhi-cli invasion [IMAGE] [OPTIONS]` | 互花米草（外来入侵种）多层级连片面状斑块自动识别与全景融合量化 | 潮滩多尺度互花米草蔓延监测、清割治理前后的精准核验 |
 | **`mhi-cli batch`** | `mhi-cli batch [DIR] [OPTIONS]` | 海量遥感大图高通量批处理与综合解译报告生成 | 规模化遥感大图的自动化巡检与批量指标统计 |
-| **`mhi-cli assess`** | `mhi-cli assess [IMAGE] [OPTIONS]` | 单景正射遥感综合生态核查（单木感知+冠幅量化+米草入侵一体化） | 样区生态健康快速体检，一键产出完整生态诊断报告 |
+| **`mhi-cli assess`** | `mhi-cli assess [IMAGE] [OPTIONS]` | 单景正射遥感综合生态核查（单木感知+冠幅量化+多层级米草入侵一体化） | 样区生态健康快速体检，一键产出完整生态诊断报告 |
 | **`mhi-cli info`** | `mhi-cli info` | 查看系统计算环境、GPU 硬件加速状态与各算法模块版本 | 系统安装部署后的健康巡检与技术支持环境自查 |
 
 ---
@@ -406,47 +422,64 @@ mhi-cli infer data/ortho/sample_site.tif \
 
 ---
 
-### 5.3 `mhi-cli invasion` 互花米草斑块分割命令
+### 5.3 `mhi-cli invasion` 互花米草多层级斑块分割命令
 
 #### 1. 参数与选项规格
 
 | 参数/选项 | 类型 | 必选/默认值 | 详细说明 |
 | :--- | :--- | :--- | :--- |
-| `IMAGE` | 路径字符串 | **必选参数** | 待检测潮间带正射遥感影像路径（`.tif`） |
-| `--output / -o` | 路径字符串 | `outputs/invasion` | 斑块面状矢量图层输出目录 |
-| `--weights / -w` | 路径字符串 | `None` | 专用 YOLO-Seg 深度学习分割权重（未指定时启用 EXG 启发式基线） |
+| `IMAGE` | 路径字符串 | **必选参数** | 待检测潮间带正射遥感影像路径（支持 `.tif` / `.tiff`） |
+| `--output / -o` | 路径字符串 | `outputs/invasion` | 斑块矢量成果与全要素任务清单输出目录 |
+| `--weights / -w` | 路径字符串 | 配置文件缺省值 | 专用 YOLO-Seg 深度学习分割权重（`.pt`，未指定时降级为 EXG 启发式基线） |
 | `--min-area` | 浮点数 | `10.0` | 过滤微小离散噪点的最小斑块面积门限（平方米） |
-| `--tile-size / -s` | 整数 | `2048` | 大尺度切片边长像素值（保留宏观草甸与滩涂边缘上下文） |
+| `--conf` | 浮点数 | `0.25` | YOLO-Seg 前向分割置信度截断门限 |
+| `--tile-levels` | 整数 | `1` | 自动规划上下文层数：1=[2048]、2=[2048, 5096]、3=[2048, 5096, 10192]（最多支持 8 层） |
+| `--tile-sizes` | 字符串 | `None` | 自定义上下文切片边长列表，逗号分隔，如 `2048,4096,8192`（与 `--tile-levels` 互斥） |
+| `--tile-size / -s` | 整数 | `None` | 旧版单尺度切片边长兼容入口 |
+| `--model-input-size` | 整数 | `1024` | 每个上下文窗口等比缩放后送入 YOLO 网络的输入画布尺寸 |
+| `--overlap / -r` | 浮点数 | `0.15` | 切片滑动重叠率（0.0 ~ 0.5） |
 | `--export-format / -f` | 字符串 | `shp` | 输出矢量格式（`shp` / `geojson`） |
+| `--config / -c` | 路径字符串 | `None` | 指定外部 YAML 配置文件路径 |
+| `--log-level` | 字符串 | `INFO` | 日志记录级别（`DEBUG` / `INFO` / `WARNING`） |
 
 #### 2. 调用命令示例与控制台执行记录
 
 ```bash
+# 标准三层级大尺度上下文分割：所有窗口均等比缩放为 1024 后送入模型流式推理
 mhi-cli invasion data/invasion/intertidal_sample.tif \
   --weights .4estDS/models/m08-spartina-yolo26l-seg.pt \
-  --tile-size 2048 \
+  --tile-levels 3 \
+  --model-input-size 1024 \
+  --overlap 0.15 \
   --min-area 5.0 \
-  -o outputs/invasion_result
+  -o outputs/invasion_multi
 ```
 
 **控制台执行输出展示**：
 ```text
-2026-09-10 09:16:10 | INFO | mds_height_invasion.log:setup_logger:92 - 【系统日志启动】系统=mds-HI 级别=INFO run_id=c14e082f
-2026-09-10 09:16:10 | INFO | spartina_seg:SpartinaSegmenter:64 - 加载 YOLO-Seg 深度学习分割模型: '.4estDS/models/m08-spartina-yolo26l-seg.pt'
-2026-09-10 09:16:11 | INFO | spartina_seg:segment_image:167 - 开始互花米草遥感斑块解译: 输入='intertidal_sample.tif' 尺寸=12000x9500 GSD=0.015m 覆盖面积=2.56hm² 最小斑块门限=5.0m²
-2026-09-10 09:16:11 | INFO | spartina_seg:segment_image:173 - 大尺度切片规划完成: 总切片数=35 (tile_size=2048, overlap=15.0%)
-2026-09-10 09:16:16 | INFO | spartina_seg:segment_image:265 - 互花米草解译完成: 检出有效蔓延大斑块数=14 累计入侵面积=0.2140hm² 样区受害率=8.36%
-2026-09-10 09:16:17 | INFO | export_gis:export_invasion_patches:113 - 入侵种连片斑块矢量导出成功: 'outputs/invasion_result/intertidal_sample_spartina.shp' (14 个斑块)
+2026-10-16 10:14:00 | INFO | mds_height_invasion.log:setup_logger:92 - 【系统日志启动】系统=mds-HI 级别=INFO run_id=e7b419c2
+2026-10-16 10:14:00 | INFO | spartina_seg:SpartinaSegmenter:142 - 加载 YOLO-Seg 深度学习分割模型: '.4estDS/models/m08-spartina-yolo26l-seg.pt'
+2026-10-16 10:14:01 | INFO | spartina_seg:segment_image:478 - 互花米草多层级解译启动: 输入='intertidal_sample.tif' 尺寸=12000x9500 GSD=0.015m 覆盖面积=2.56hm² 模型输入=1024px 层级尺度=(2048, 5096, 10192)
+2026-10-16 10:14:04 | INFO | spartina_seg:segment_image:519 - 层级 1 完成: context=2048px 窗口=35 输出斑块=14
+2026-10-16 10:14:06 | INFO | spartina_seg:segment_image:519 - 层级 2 完成: context=5096px 窗口=8 输出斑块=9
+2026-10-16 10:14:08 | INFO | spartina_seg:segment_image:519 - 层级 3 完成: context=10192px 窗口=2 输出斑块=4
+2026-10-16 10:14:10 | INFO | spartina_seg:_merge_level_masks:435 - 像素并集布尔融合与来源位图生成完成 (final_mask.tif, provenance.tif)
+2026-10-16 10:14:12 | INFO | spartina_seg:segment_image:527 - 导出最终融合矢量: 'outputs/invasion_multi/intertidal_sample_spartina.shp' (18 个斑块, 来源覆盖=1,2,3)
+2026-10-16 10:14:12 | INFO | spartina_seg:segment_image:549 - 导出任务全要素清单: 'outputs/invasion_multi/intertidal_sample_spartina_manifest.json'
+2026-10-16 10:14:13 | INFO | spartina_seg:segment_image:557 - 互花米草多层级解译完成: 有效斑块=18 累计面积=0.2315hm² 样区受害率=9.04%
 
-✅ 互花米草斑块解译与面积统计完成！
-┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━┓
-┃ 指标                ┃ 数值                ┃
-┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━┩
-│ 检出斑块多边形数    │ 14 个               │
-│ 总受灾面积 (平方米) │ 2,140.25 m²         │
-│ 总受灾面积 (公顷)   │ 0.2140 hm²          │
-│ 斑块 Shapefile 路径 │ outputs/invasion... │
-└─────────────────────┴─────────────────────┘
+✅ 互花米草多层级斑块解译与面积统计完成！
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ 指标                ┃ 数值                                            ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ 解译规划层级数      │ 3 层 (2048px, 5096px, 10192px)                  │
+│ 检出斑块多边形数    │ 18 个 (像素并集融合去重)                        │
+│ 总受灾面积 (平方米) │ 2,315.40 m²                                     │
+│ 总受灾面积 (公顷)   │ 0.2315 hm²                                      │
+│ 分层 Shapefile 成果 │ outputs/invasion_multi/*_spartina_level_*.shp   │
+│ 最终融合 Shapefile  │ outputs/invasion_multi/intertidal_sample_spartina.shp │
+│ 任务追溯清单        │ outputs/invasion_multi/*_spartina_manifest.json │
+└─────────────────────┴─────────────────────────────────────────────────┘
 ```
 
 ---
@@ -461,7 +494,12 @@ mhi-cli invasion data/invasion/intertidal_sample.tif \
 | `--output / -o` | 路径字符串 | `outputs/batch_run` | 批量成果、汇总表与报告输出总目录 |
 | `--check-invasion / --no-invasion` | 布尔值 | `False` | 是否联动执行互花米草外来入侵种大尺度斑块分割 |
 | `--invasion-weights` | 路径字符串 | 配置文件缺省值 | 互花米草分割专用深度学习权重路径（`.pt`） |
-| `--invasion-tile-size` | 整数 | `2048` | 互花米草分割切片边长像素值 |
+| `--invasion-tile-levels` | 整数 | `1` | 互花米草多层级空间上下文层数（1=[2048]、2=[2048,5096]、3=[2048,5096,10192]） |
+| `--invasion-tile-sizes` | 字符串 | `None` | 自定义互花米草上下文尺度列表（如 `2048,4096,8192`） |
+| `--invasion-tile-size` | 整数 | `None` | 旧版单尺度切片边长兼容入口 |
+| `--invasion-model-input-size` | 整数 | `1024` | 互花米草窗口等比缩放后的模型输入画布尺寸 |
+| `--invasion-overlap` | 浮点数 | `0.15` | 互花米草切片滑动重叠率（0.0 ~ 0.5） |
+| `--glob` | 字符串 | `*.tif` | 目录内遥感影像匹配通配符 |
 | `--generate-report / --no-report` | 布尔值 | `True` | 是否自动生成 Markdown 综合数据解译报告 |
 | `--export-format / -f` | 字符串 | `shp` | 导出空间矢量格式（`shp` / `geojson` / `csv`） |
 
@@ -471,6 +509,7 @@ mhi-cli invasion data/invasion/intertidal_sample.tif \
 mhi-cli batch /data/survey_tiles/ \
   --output outputs/batch_deliverable \
   --check-invasion \
+  --invasion-tile-levels 3 \
   --generate-report
 ```
 
@@ -495,7 +534,7 @@ mhi-cli batch /data/survey_tiles/ \
 
 ### 5.5 `mhi-cli assess` 单景综合生态核查命令
 
-针对单景正射航测影像，一键执行单木目标感知、冠幅形态量化与互花米草连片面状分割，并在终端输出综合体检卡片。
+针对单景正射航测影像，一键执行单木目标感知、冠幅形态量化与多层级互花米草连片面状分割，并在终端输出综合体检卡片。支持通过 `--invasion-tile-levels`、`--invasion-model-input-size` 与 `--invasion-overlap` 传入多层级参数。
 
 ```bash
 mhi-cli assess data/ortho/sample_area.tif \
@@ -561,10 +600,10 @@ mhi-cli info
 * **类职责**：管理单木检测边界框向地理多边形的映射转换，提取冠幅几何外接轮廓、计算单木水平投影面积，并基于网格与全域范围统计林冠覆盖率（Canopy Cover）。
 * **核心属性**：`transform (Affine)`、`crs (CRS)`、`total_survey_area_m2 (float)`。
 
-#### 4. `SpartinaSegmenter` 互花米草大尺度斑块分割类
+#### 4. `SpartinaSegmenter` 互花米草多层级大尺度斑块分割类
 * **包路径**：`mds_height_invasion.invasion.segmenter.SpartinaSegmenter`
-* **类职责**：大尺度切片语义分割、全局二值掩膜拼合、形态学拓扑修复与多边形面状矢量化。
-* **核心属性**：`tile_size (int)`、`overlap_rate (float)`、`min_patch_area_m2 (float)`、`conf_threshold (float)`。
+* **类职责**：负责互花米草多层级空间上下文窗口自适应规划、单模型流式等比缩放推理、100,000×100,000 超大图磁盘临时 GeoTIFF 掩膜分块读写、分块形态学闭运算滤波、多层级像素并集布尔融合（Boolean OR）、来源层级位图追溯以及全要素清单元数据生成。
+* **核心属性**：`weights_path (Optional[Path])`、`tile_sizes (Tuple[int, ...])`、`model_input_size (int)`、`overlap_rate (float)`、`min_patch_area_m2 (float)`、`conf_threshold (float)`、`enable_morphology (bool)`、`last_artifacts (Optional[SegmentationArtifacts])`。
 
 #### 5. `SpatialGridIndex` 网格空间索引类
 * **包路径**：`mds_height_invasion.utils.spatial_index.SpatialGridIndex`
@@ -582,11 +621,14 @@ mhi-cli info
 | `core.nms_advanced` | `apply_soft_nms` | `boxes: List[DetectionBox], sigma: float` | `List[DetectionBox]` | 软非极大值抑制算法，采用高斯连续衰减避免密集林木漏检 |
 | `core.crown` | `quantify_crown_metrics` | `box_geo: Tuple[float,float,float,float], ...` | `CrownMetrics` | 解析单木检测框地理几何轮廓，计算长轴冠幅宽、短轴冠幅高及冠幅投影面积 |
 | `core.crown` | `compute_canopy_cover` | `crown_areas: List[float], total_area_m2: float` | `float` | 统计测区累积冠幅水平投影面积与林冠覆盖百分比 (Canopy Cover %) |
-| `invasion.segmenter`| `segment_image` | `image_path, output_dir, export_format` | `List[InvasionPatch]` | 端到端执行正射影像互花米草斑块解译并导出 Shapefile/GeoJSON |
+| `invasion.segmenter`| `resolve_tile_sizes` | `tile_levels, tile_sizes, tile_size` | `Tuple[int, ...]` | 智能校验并稳定化解析单尺度与多层级空间上下文尺度列表（最多 8 层） |
+| `invasion.segmenter`| `segment_image` | `image_path, output_dir, export_format` | `List[InvasionPatch]` | 端到端执行多层级流式推理、磁盘掩膜布尔融合并导出分层与最终矢量及清单 |
+| `invasion.segmenter`| `_merge_level_masks` | `level_masks, final_mask, prov_mask, meta` | `None` | 执行跨层级像素并集按位或融合，并以位图生成每个像元的来源层级图层 |
 | `utils.geo_calc` | `compute_pixel_resolution` | `transform: Affine, crs: CRS, w, h` | `Tuple[float,float,float]` | 结合纬度余弦校正，精确计算像元 X/Y 物理 GSD 与地面像元面积 |
 | `utils.geo_calc` | `calculate_polygon_metrics`| `geom: Polygon, crs: CRS` | `Tuple[float,float,float]` | 计算地理多边形的物理面积 ($m^2$)、周长 ($m$) 与景观形状指数 |
 | `utils.raster_io` | `read_raster_metadata` | `image_path: str \| Path` | `RasterMetadata` | 安全打开遥感栅格并提取完整的物理元数据实体 |
 | `pipeline.validator`| `validate_raster` | `file_path, max_nodata_ratio` | `ValidationReport` | 自动化校验遥感栅格有效性、CRS 空间参考系及黑边比例 |
+| `export.gis` | `export_invasion_patches` | `patches, output_prefix, crs_wkt, format` | `Path` | 将入侵多边形导出为附带来源层级、置信度与形状指数的 Shapefile/GeoJSON |
 | `export.kml` | `export_trees_kml` | `observations, output_path` | `Path` | 将单木点位与冠幅几何属性导出为标准 Google Earth KML 图层 |
 | `report.charts` | `plot_crown_area_distribution`| `observations, output_image` | `Optional[Path]` | 绘制单木冠幅面积频数分布直方图与林分几何分级统计图 |
 
@@ -625,14 +667,32 @@ $$IoU(B_1, B_2) = \frac{\text{Area}(B_1 \cap B_2)}{\text{Area}(B_1 \cup B_2)}$$
    $$CC = \frac{\sum_{i=1}^{N} A_{crown}^{(i)}}{A_{survey}} \times 100\%$$
    该指标无需依赖机载激光雷达或 DSM/DEM 高程数据，即可精准反映营造林郁闭恢复进度。
 
-### 7.3 小样本微调 YOLO-Seg 连片草甸分割与全景掩膜拼合算法
-针对潮间带互花米草“连片大斑块、过渡带特征显著”的业务现实，系统确立了大尺度切片（2048px）结合微调 YOLO-Seg 的技术路线：
-1. **宏观上下文保留**：2048 像素在厘米级分辨率下覆盖约 $30\text{m} \times 30\text{m}$，切片视野内同时包含草甸本体、潮滩交界面与潮沟水体，彻底克服了小图切割导致的宏观上下文丢失；
-2. **切片掩膜全局按位或拼合**：
-   设全图全局掩膜为 $\mathcal{M}_{global} \in \{0, 1\}^{H \times W}$，对切片 $k$ 的预测二值掩膜 $m_k \in \{0, 1\}^{h_k \times w_k}$，贴合规则为：
-   $$\mathcal{M}_{global}[y_1^{(k)}:y_2^{(k)}, \; x_1^{(k)}:x_2^{(k)}] \;\leftarrow\; \mathcal{M}_{global}[y_1^{(k)}:y_2^{(k)}, \; x_1^{(k)}:x_2^{(k)}] \;\lor\; m_k$$
-3. **形态学闭运算平滑**：采用 $5 \times 5$ 结构元实施闭运算，平滑草甸内部孔隙：
-   $$\mathcal{M}_{clean} = (\mathcal{M}_{global} \oplus S) \ominus S$$
+### 7.3 多层级空间上下文自适应规划与超大尺度掩膜布尔融合算法
+针对沿海潮间带互花米草“微观散生株丛、中观侵蚀带、宏观连片大草甸”的多尺度分布特征，系统构建了多层级空间上下文规划与超大图流式融合技术体系：
+1. **多尺度空间上下文金字塔窗口自适应规划**：
+   给定尺度列表 $\mathcal{S} = \{s_1, s_2, \dots, s_L\}$（默认三层级：$s_1=2048, s_2=5096, s_3=10192$ 像素，最多支持 8 层），各层级滑动步长分别按重叠率计算：
+   $$S_x^{(l)} = \lfloor s_l \times (1 - R_{overlap}) \rfloor, \quad S_y^{(l)} = \lfloor s_l \times (1 - R_{overlap}) \rfloor$$
+   系统遍历各层级切片窗口集合，若高层级的某个切片几何窗口与低层级已生成的窗口完全重合（常见于图幅小于该尺度的影像），自动判定为冗余层级并跳过，避免重复推理。
+2. **统一模型输入与 Letterbox 画布逆变换数学原理**：
+   为避免大模型原生处理 $10000 \times 10000$ 巨型输入导致的显存爆炸，系统将各层级不同大小的原始窗口 $(W_{tile}, H_{tile})$ 统一缩放到网络标准输入画布 $(W_{in}, H_{in})$（如 $1024 \times 1024$）。
+   等比缩放增益定义为：
+   $$\text{gain} = \min\left(\frac{H_{in}}{H_{tile}}, \frac{W_{in}}{W_{tile}}\right)$$
+   有效内容尺寸为 $H_{content} = \text{round}(H_{tile} \cdot \text{gain}), \; W_{content} = \text{round}(W_{tile} \cdot \text{gain})$；
+   居中填充偏移量为：
+   $$\Delta y = \lfloor(H_{in} - H_{content})/2\rfloor, \quad \Delta x = \lfloor(W_{in} - W_{content})/2\rfloor$$
+   模型预测出的掩膜张量 $\mathcal{M}_{canvas} \in \{0, 1\}^{H_{in} \times W_{in}}$，首先裁切有效内容区域 $\mathcal{M}_{canvas}[\Delta y : \Delta y + H_{content}, \; \Delta x : \Delta x + W_{content}]$，再通过最近邻插值逆采样还原至原始窗口尺寸 $(H_{tile}, W_{tile})$。非方形窗口（如航片边缘余条）及小图均能保持严密的几何无损。
+3. **100,000×100,000 超大正射影像磁盘流式 GeoTIFF 掩膜机制**：
+   针对十万像素级超大幅面正射遥感底图，整图在内存中创建多层数组极易导致系统崩溃。系统创新设计了外存分块流式临时 GeoTIFF 读写架构：
+   每层掩膜直接在磁盘上创建具备 `LZW` 压缩的高性能临时 GeoTIFF 文件，窗口前向推理后按块执行像素级最大值更新：
+   $$\mathcal{M}_{disk}^{(l)}[y_1:y_2, \; x_1:x_2] \leftarrow \max\left(\mathcal{M}_{disk}^{(l)}[y_1:y_2, \; x_1:x_2], \; m_{tile}\right)$$
+   运行内存占用由 $O(H \times W)$ 骤降为常数级的单切片显存 $O(s_l^2)$，实现对任意超大图幅的零溢出稳定处理。
+4. **跨层级像素并集布尔融合（Boolean OR Union）与来源位图编码**：
+   各层级掩膜经分块形态学闭运算拓扑平滑后，系统执行像素级按位或逻辑运算，构建全局最终全景掩膜：
+   $$\mathcal{M}_{final}(x, y) = \bigvee_{l=1}^{L} \mathcal{M}_{l}(x, y)$$
+   相交或接触的草甸斑块自然聚合成连通大斑块，且重叠区不重复计数。
+   同时，系统构建来源层级位图（Bitmask Provenance Matrix）：
+   $$\mathcal{P}_{prov}(x, y) = \sum_{l=1}^{L} \mathcal{M}_{l}(x, y) \cdot 2^{l-1}$$
+   在最终矢量化阶段，将相交像素的来源位图按位或还原为清晰的文本字段 `src_lvls`（如 `"1,3"` 表示由 Level 1 与 Level 3 共同贡献检出），并关联相交切片的最高实例置信度（`conf_mode=tile_max`），同步输出包含层级规划与跳过详情的 `_manifest.json` 全要素溯源清单。
 
 ### 7.4 可见光超绿指数 (EXG) 与动态阈值启发式预筛算法
 在纯三通道可见光（RGB）影像中，超绿指数（Excess Green Index, EXG）能有效分离绿色植被与潮滩水体泥沙：
@@ -694,6 +754,21 @@ class InvasionPatch:
     perimeter_m: float
     polygon_geo: Polygon | MultiPolygon
     properties: Dict[str, Any] = field(default_factory=dict)
+    # properties 规范扩展字段：
+    # - shape_idx (float): 景观生态学形状指数，表征斑块边缘侵蚀曲折度
+    # - engine (str): 执行引擎类别 ('YOLO-Seg' / 'EXG-Baseline')
+    # - src_lvls (str): 斑块来源层级标识位图映射 (如 '1,3' 表示第1与第3层共同检出融合)
+    # - conf_mode (str): 置信度计算模式 ('tile_max' 表征相交切片最高实例分数)
+
+
+@dataclass
+class SegmentationArtifacts:
+    """互花米草多层级分割运行产物与全要素元数据契约."""
+    planned_levels: List[Dict[str, Any]]
+    skipped_levels: List[Dict[str, Any]]
+    level_vector_paths: Dict[int, str]
+    final_vector_path: str
+    manifest_path: str
 ```
 
 ### 8.2 YAML 集中式配置体系
@@ -702,28 +777,35 @@ class InvasionPatch:
 ```yaml
 system:
   name: "mds-HI"
-  version: "1.0.0"
   log_level: "INFO"
   log_dir: "logs"
 
+# 红树林单木目标检测配置
 detection:
   weights: ".4estDS/models/m07-yolo26x-7d20f-det-2cls-e152_baseM15.pt"
   conf_threshold: 0.25
   iou_threshold: 0.60
+  model_input: 1024
   tile_size: 1024
   overlap_rate: 0.20
+  device: null               # null 为自动选择 (优先 cuda, 否则 cpu)
 
+# 互花米草（外来入侵种）连片面状多层级分割配置
 invasion:
   weights: ".4estDS/models/m08-spartina-yolo26l-seg.pt"
-  tile_size: 2048
+  tile_size: 2048            # 旧版单尺度兼容参数；使用 tile_levels/tile_sizes 时忽略
+  tile_levels: 1             # 1=[2048]；2=[2048,5096]；3=[2048,5096,10192]
+  tile_sizes: null           # 可覆盖为任意尺度列表，例如 [2048, 4096, 8192]
+  model_input_size: 1024     # 每个上下文窗口统一缩放后的 YOLO 输入尺寸
   overlap_rate: 0.15
-  min_patch_area_m2: 10.0
+  min_patch_area_m2: 10.0    # 滤除小于该面积的零星噪点斑块 (平方米)
   conf_threshold: 0.30
 
+# 批量高通量遥感数据流水线配置
 batch:
   output_dir: "outputs"
   generate_report: true
-  export_format: "shp"
+  export_format: "shp"       # shp / geojson / csv / all
 ```
 
 ---
@@ -760,21 +842,24 @@ uv run mhi-cli infer data/ortho/sample_site.tif \
 ```
 **运行过程记录**：系统自动规划 1024 像素切片并前向推理，实施跨切片 NMS 聚合消除，利用地理仿射变换提取单木冠幅边界与投影面积，统计林冠覆盖度，自动导出 `sample_site_trees.shp` 空间矢量图层。
 
-#### 演示 2：互花米草大尺度连片斑块分割
+#### 演示 2：互花米草多层级连片斑块分割与全景融合
 ```bash
 uv run mhi-cli invasion data/invasion/intertidal_site.tif \
   --weights .4estDS/models/m08-spartina-yolo26l-seg.pt \
-  --tile-size 2048 \
+  --tile-levels 3 \
+  --model-input-size 1024 \
+  --overlap 0.15 \
   --min-area 10.0 \
   --output outputs/invasion_demo
 ```
-**运行过程记录**：系统采用 2048 像素大视野流式扫描，提取出潮滩连片蔓延的多边形边界，精确量化受灾总面积，输出 `intertidal_site_spartina.shp`。
+**运行过程记录**：系统自动规划多层级空间上下文（Level 1: 2048px，Level 2: 5096px，Level 3: 10192px），单模型流式等比缩放推理并居中 Letterbox 逆采样还原；各层分别写入磁盘临时压缩 GeoTIFF 并导出独立分层矢量（`intertidal_site_spartina_level_1.shp`、`_level_2.shp`、`_level_3.shp`）；执行像素并集布尔融合与来源层级位图追溯，最终输出融合斑块图层 `intertidal_site_spartina.shp` 与全要素任务清单 `intertidal_site_spartina_manifest.json`，全过程零内存溢出。
 
 #### 演示 3：大规模数据批处理与综合解译报告
 ```bash
 uv run mhi-cli batch /data/survey_tiles/ \
   --output outputs/batch_deliverable \
   --check-invasion \
+  --invasion-tile-levels 3 \
   --generate-report
 ```
 **运行过程记录**：流水线遍历目录中全部影像，控制台实时打印处理进度，解译完成后自动生成《红树林综合生长监测与入侵识别数据处理报告.md》与 `batch_summary.csv`。
@@ -788,12 +873,15 @@ uv run mhi-cli batch /data/survey_tiles/ \
 1. **图层叠加与空间对齐验证**：
    - 打开 QGIS 桌面软件（3.28+ LTS）；
    - 首先载入无人机正射遥感影像 `dom.tif` 作为底层栅格基准；
-   - 载入系统生成的 `sample_site_trees.shp`（单木图层）与 `spartina.shp`（互花米草面状斑块图层）；
+   - 载入系统生成的 `sample_site_trees.shp`（单木图层）与 `intertidal_site_spartina.shp`（互花米草面状斑块图层）；
    - 验证：矢量图层与底图中的单木冠幅边缘、潮草交界面严格对齐，无投影漂移。
-2. **属性表核验 (Attribute Table)**：
+2. **多层级图层叠加比对**：
+   - 将分层矢量图层 `*_spartina_level_1.shp`、`*_spartina_level_2.shp`、`*_spartina_level_3.shp` 与最终图层 `*_spartina.shp` 叠加；
+   - 验证：大尺度上下文切片有效克服了小图视野局限，在补齐内部连片草甸、消除因局部反光引起的假空洞上效果显著；最终融合图层相交边界平滑自洽，无缝接合。
+3. **属性表核验 (Attribute Table)**：
    - 查看 `sample_site_trees` 图层属性表：包含 `tree_id`（唯一植株标识）、`conf`（置信度）、`crown_w_m`（树冠宽度）、`crown_l_m`（冠幅纵长）、`crown_a_m2`（冠幅水平投影面积）；
-   - 查看 `spartina` 图层属性表：包含 `patch_id`、`area_m2`、`area_hm2`（受灾面积公顷数）、`shape_idx`（景观形状指数）。
-3. **分级专题图呈现**：
+   - 查看 `spartina` 最终图层属性表：包含 `patch_id`、`area_m2`、`area_hm2`（受灾面积公顷数）、`shape_idx`（景观形状指数，反映边缘侵蚀曲折度）、`engine`（执行引擎类别）、`src_lvls`（来源层级，如 `"1,3"` 标明该斑块在第 1 层与第 3 层均被检出并自然合并）、`conf_mode`（`"tile_max"` 标识相交切片最高实例置信度）。
+4. **分级专题图呈现**：
    - 在图层属性中基于 `crown_a_m2` 进行渐变符号化渲染（如浅绿至深绿），直观展现营造林树冠生长梯度；
    - 将互花米草面状斑块配置为半透明斜线条纹填充，清晰展现草甸侵占滩涂的空间态势。
 

@@ -40,6 +40,52 @@ console = Console()
 log = get_logger("cli")
 
 
+def _invasion_scale_options(
+    cfg,
+    *,
+    tile_levels: Optional[int],
+    tile_sizes: Optional[str],
+    tile_size: Optional[int],
+    model_input_size: Optional[int],
+    overlap: Optional[float],
+) -> dict:
+    """统一解析 invasion / batch / assess 的多层级命令行参数。
+
+    返回值始终携带规范化后的显式尺度列表，校验失败以标准用法错误抛出。
+    """
+    explicit = sum(value is not None for value in (tile_levels, tile_sizes, tile_size))
+    if explicit > 1:
+        raise typer.BadParameter("--tile-levels、--tile-sizes、--tile-size 三者只能指定一个")
+
+    if tile_sizes is not None:
+        try:
+            parsed_sizes = [int(value.strip()) for value in tile_sizes.split(",") if value.strip()]
+        except ValueError as exc:
+            raise typer.BadParameter("--tile-sizes 必须是逗号分隔的正整数，例如 2048,4096,8192") from exc
+        selection: dict = {"tile_sizes": parsed_sizes}
+    elif tile_size is not None:
+        selection = {"tile_size": tile_size}
+    elif tile_levels is not None:
+        selection = {"tile_levels": tile_levels}
+    elif cfg.invasion.tile_sizes:
+        selection = {"tile_sizes": cfg.invasion.tile_sizes}
+    else:
+        selection = {"tile_levels": cfg.invasion.tile_levels}
+
+    from .invasion.segmenter import resolve_tile_sizes
+
+    try:
+        resolved_sizes = resolve_tile_sizes(**selection)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    return {
+        "tile_sizes": list(resolved_sizes),
+        "model_input_size": model_input_size if model_input_size is not None else cfg.invasion.model_input_size,
+        "overlap_rate": overlap if overlap is not None else cfg.invasion.overlap_rate,
+    }
+
+
 @app.command(name="infer", help="单景影像红树林单木高精度识别与冠幅形态量化")
 def infer(
     image: str = typer.Argument(..., help="待解译的正射遥感影像路径 (GeoTIFF 格式)"),
@@ -100,7 +146,11 @@ def batch(
     output: str = typer.Option("outputs/batch_run", "--output", "-o", help="批量成果输出总目录"),
     check_invasion: bool = typer.Option(False, "--check-invasion/--no-invasion", help="是否联动执行互花米草外来入侵种大尺度斑块分割"),
     invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="互花米草分割专用权重路径 (.pt)"),
-    invasion_tile_size: int = typer.Option(2048, "--invasion-tile-size", help="互花米草分割切片尺寸 (默认 2048)"),
+    invasion_tile_size: Optional[int] = typer.Option(None, "--invasion-tile-size", help="旧版单尺度入口；与多层级参数互斥"),
+    invasion_tile_levels: Optional[int] = typer.Option(None, "--invasion-tile-levels", help="层数：1=[2048]、2=加 5096、3=再加 10192"),
+    invasion_tile_sizes: Optional[str] = typer.Option(None, "--invasion-tile-sizes", help="自定义上下文尺度，例如 2048,4096,8192"),
+    invasion_model_input_size: Optional[int] = typer.Option(None, "--invasion-model-input-size", help="每个窗口统一缩放后的 YOLO 输入尺寸"),
+    invasion_overlap: Optional[float] = typer.Option(None, "--invasion-overlap", help="入侵种切片重叠率"),
     glob: str = typer.Option("*.tif", "--glob", help="匹配文件通配符 (默认 *.tif)"),
     generate_report: bool = typer.Option(True, "--generate-report/--no-report", help="是否自动生成实践总结报告"),
     export_format: str = typer.Option("shp", "--export-format", "-f", help="导出矢量格式 (shp / geojson / csv)"),
@@ -109,6 +159,14 @@ def batch(
 ):
     run_id = setup_logger(log_level=log_level)
     cfg = load_config(config_file)
+    invasion_scale_options = _invasion_scale_options(
+        cfg,
+        tile_levels=invasion_tile_levels,
+        tile_sizes=invasion_tile_sizes,
+        tile_size=invasion_tile_size,
+        model_input_size=invasion_model_input_size,
+        overlap=invasion_overlap,
+    )
 
     from .pipeline.batch import run_batch_inference
     try:
@@ -118,7 +176,7 @@ def batch(
             config=cfg,
             check_invasion=check_invasion,
             invasion_weights=invasion_weights,
-            invasion_tile_size=invasion_tile_size,
+            invasion_scale_options=invasion_scale_options,
             file_glob=glob,
             export_format=export_format,
             generate_report=generate_report,
@@ -150,13 +208,25 @@ def assess(
     weights: Optional[str] = typer.Option(None, "--weights", "-w", help="单木识别专用权重 (.pt)"),
     invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="互花米草分割专用权重 (.pt)"),
     tile_size: int = typer.Option(1024, "--tile-size", help="单木检测切片尺寸"),
-    invasion_tile_size: int = typer.Option(2048, "--invasion-tile-size", help="入侵种分割切片尺寸"),
+    invasion_tile_size: Optional[int] = typer.Option(None, "--invasion-tile-size", help="旧版单尺度入口；与多层级参数互斥"),
+    invasion_tile_levels: Optional[int] = typer.Option(None, "--invasion-tile-levels", help="层数：1=[2048]、2=加 5096、3=再加 10192"),
+    invasion_tile_sizes: Optional[str] = typer.Option(None, "--invasion-tile-sizes", help="自定义上下文尺度，例如 2048,4096,8192"),
+    invasion_model_input_size: Optional[int] = typer.Option(None, "--invasion-model-input-size", help="每个窗口统一缩放后的 YOLO 输入尺寸"),
+    invasion_overlap: Optional[float] = typer.Option(None, "--invasion-overlap", help="入侵种切片重叠率"),
     export_format: str = typer.Option("shp", "--export-format", "-f", help="导出矢量格式 (shp / geojson)"),
     config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
     log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
 ):
     run_id = setup_logger(log_level=log_level)
     cfg = load_config(config_file)
+    invasion_scale_options = _invasion_scale_options(
+        cfg,
+        tile_levels=invasion_tile_levels,
+        tile_sizes=invasion_tile_sizes,
+        tile_size=invasion_tile_size,
+        model_input_size=invasion_model_input_size,
+        overlap=invasion_overlap,
+    )
 
     from .pipeline.infer import run_single_inference
     from .invasion.segmenter import SpartinaSegmenter
@@ -178,9 +248,9 @@ def assess(
         inv_w = invasion_weights or cfg.invasion.weights
         segmenter = SpartinaSegmenter(
             weights_path=inv_w,
-            tile_size=invasion_tile_size or cfg.invasion.tile_size,
             min_patch_area_m2=cfg.invasion.min_patch_area_m2,
             conf_threshold=cfg.invasion.conf_threshold,
+            **invasion_scale_options,
         )
         patches = segmenter.segment_image(
             image_path=image,
@@ -231,20 +301,37 @@ def assess(
 def invasion(
     image: str = typer.Argument(..., help="待检测的外来入侵种正射影像路径 (.tif)"),
     output: str = typer.Option("outputs/invasion", "--output", "-o", help="斑块矢量成果输出目录"),
-    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="专用 YOLO-Seg 分割权重 (.pt，未指定时采用启发式先验基线)"),
-    min_area: float = typer.Option(10.0, "--min-area", help="过滤离散微小噪点的最小斑块面积门限 (平方米)"),
-    tile_size: int = typer.Option(2048, "--tile-size", "-s", help="大尺度切片边长 (默认 2048px，保留宏观边界上下文)"),
+    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="专用 YOLO-Seg 分割权重 (.pt，默认读取配置)"),
+    min_area: Optional[float] = typer.Option(None, "--min-area", help="过滤离散微小噪点的最小斑块面积门限 (平方米)"),
+    conf: Optional[float] = typer.Option(None, "--conf", help="YOLO-Seg 置信度阈值"),
+    tile_levels: Optional[int] = typer.Option(None, "--tile-levels", help="层数：1=[2048]、2=加 5096、3=再加 10192"),
+    tile_sizes: Optional[str] = typer.Option(None, "--tile-sizes", help="自定义上下文尺度，例如 2048,4096,8192"),
+    tile_size: Optional[int] = typer.Option(None, "--tile-size", "-s", help="旧版单尺度入口；与多层级参数互斥"),
+    model_input_size: Optional[int] = typer.Option(None, "--model-input-size", help="每个窗口统一缩放后的 YOLO 输入尺寸"),
+    overlap: Optional[float] = typer.Option(None, "--overlap", "-r", help="切片重叠率"),
     export_format: str = typer.Option("shp", "--export-format", "-f", help="斑块矢量图层格式 (shp / geojson)"),
+    config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
     log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
 ):
     setup_logger(log_level=log_level)
+    cfg = load_config(config_file)
     from .invasion.segmenter import SpartinaSegmenter
+
+    invasion_scale_options = _invasion_scale_options(
+        cfg,
+        tile_levels=tile_levels,
+        tile_sizes=tile_sizes,
+        tile_size=tile_size,
+        model_input_size=model_input_size,
+        overlap=overlap,
+    )
 
     try:
         segmenter = SpartinaSegmenter(
-            weights_path=weights,
-            tile_size=tile_size,
-            min_patch_area_m2=min_area,
+            weights_path=weights or cfg.invasion.weights,
+            min_patch_area_m2=min_area if min_area is not None else cfg.invasion.min_patch_area_m2,
+            conf_threshold=conf if conf is not None else cfg.invasion.conf_threshold,
+            **invasion_scale_options,
         )
         patches = segmenter.segment_image(
             image_path=image,
@@ -262,7 +349,10 @@ def invasion(
         table.add_row("检出斑块多边形数", f"{len(patches)} 个")
         table.add_row("总受灾面积 (平方米)", f"{total_m2:,.2f} m²")
         table.add_row("总受灾面积 (公顷)", f"{total_hm2:,.4f} hm²")
-        table.add_row("斑块 Shapefile 路径", f"{output}/{Path(image).stem}_spartina.shp")
+        artifacts = segmenter.last_artifacts
+        table.add_row("最终矢量路径", artifacts.final_vector_path if artifacts else "-")
+        table.add_row("分层成果", ", ".join(artifacts.level_vector_paths.values()) if artifacts else "-")
+        table.add_row("任务清单", artifacts.manifest_path if artifacts else "-")
         console.print(table)
 
     except Exception as e:
