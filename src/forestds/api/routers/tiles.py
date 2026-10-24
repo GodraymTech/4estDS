@@ -11,7 +11,7 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
-from math import cos, floor, log, pi, radians, tan
+from math import ceil, cos, floor, log, pi, radians, tan
 from pathlib import Path
 from threading import Lock, Semaphore, Thread
 
@@ -24,19 +24,24 @@ try:  # geo 依赖不是 API 核心最小依赖，缺失时只禁用瓦片端点
     import numpy as np
     import rasterio
     from PIL import Image
+    from rasterio import Affine
     from rasterio.enums import Resampling
     from rasterio.errors import RasterioIOError
     from rasterio.transform import from_bounds as transform_from_bounds
     from rasterio.warp import reproject, transform_bounds
+    from rasterio.windows import Window, from_bounds as window_from_bounds
 except ImportError:  # pragma: no cover - 取决于部署 extras
     np = None
     rasterio = None
     Image = None
+    Affine = None
     Resampling = None
     RasterioIOError = Exception
     reproject = None
     transform_bounds = None
     transform_from_bounds = None
+    Window = None
+    window_from_bounds = None
 
 
 router = APIRouter(prefix="/tiles", tags=["tiles"])
@@ -116,7 +121,7 @@ TILE_CACHE_TRIM_INTERVAL_S = _tile_int_setting(
     60,
     minimum=1,
 )
-TILE_PREHEAT_MAX_TILES = _tile_int_setting("preheat_max_tiles", "FORESTDS_TILE_PREHEAT_MAX_TILES", 96, minimum=1)
+TILE_PREHEAT_MAX_TILES = _tile_int_setting("preheat_max_tiles", "FORESTDS_TILE_PREHEAT_MAX_TILES", 32, minimum=1)
 TILE_PREHEAT_CONCURRENCY = _tile_int_setting(
     "preheat_concurrency",
     "FORESTDS_TILE_PREHEAT_CONCURRENCY",
@@ -503,25 +508,68 @@ def _render_tile(path: Path, z: int, x: int, y: int) -> bytes:
                     if not _intersects(bounds, transform_bounds(src.crs, "EPSG:3857", *src.bounds)):
                         return _transparent_png()
 
+                    # 1. 将 3857 瓦片边界反算回源影像坐标系
+                    src_tile_bounds = transform_bounds("EPSG:3857", src.crs, *bounds, densify_pts=9)
+                    raw_win = window_from_bounds(*src_tile_bounds, transform=src.transform)
+
+                    # 2. 边界外扩 padding 并约束在源图有效像素范围内
+                    col_start = max(0, int(floor(raw_win.col_off)) - 2)
+                    row_start = max(0, int(floor(raw_win.row_off)) - 2)
+                    col_end = min(src.width, int(ceil(raw_win.col_off + raw_win.width)) + 2)
+                    row_end = min(src.height, int(ceil(raw_win.row_off + raw_win.height)) + 2)
+
+                    win_w = max(0, col_end - col_start)
+                    win_h = max(0, row_end - row_start)
+                    if win_w <= 0 or win_h <= 0:
+                        return _transparent_png()
+
+                    win = Window(col_start, row_start, win_w, win_h)
+
+                    # 3. 动态确定读取分辨率（上限 2 倍 TILE_SIZE = 512）
+                    # 避免低 zoom 时因覆盖区域过大而读取全分辨率大数组，由 GDAL 金字塔(Overview)按需读取极小切片
+                    sub_w = min(win_w, TILE_SIZE * 2)
+                    sub_h = min(win_h, TILE_SIZE * 2)
+                    indexes = _display_indexes(src.count)
+
+                    sub_data = src.read(
+                        indexes=indexes,
+                        window=win,
+                        out_shape=(len(indexes), sub_h, sub_w),
+                        resampling=Resampling.bilinear,
+                        boundless=True,
+                    )
+
+                    # 4. 构建局部窗口仿射变换矩阵
+                    sub_transform = rasterio.windows.transform(win, src.transform)
+                    scale_x = win_w / sub_w
+                    scale_y = win_h / sub_h
+                    if scale_x != 1.0 or scale_y != 1.0:
+                        sub_transform = sub_transform * Affine.scale(scale_x, scale_y)
+
                     dst_transform = transform_from_bounds(*bounds, TILE_SIZE, TILE_SIZE)
-                    data = np.full(
-                        (len(_display_indexes(src.count)), TILE_SIZE, TILE_SIZE),
+                    dst_data = np.full(
+                        (len(indexes), TILE_SIZE, TILE_SIZE),
                         np.nan,
                         dtype="float32",
                     )
-                    for out_idx, band_idx in enumerate(_display_indexes(src.count)):
-                        reproject(
-                            source=rasterio.band(src, band_idx),
-                            destination=data[out_idx],
-                            src_transform=src.transform,
-                            src_crs=src.crs,
-                            src_nodata=src.nodata,
-                            dst_transform=dst_transform,
-                            dst_crs="EPSG:3857",
-                            dst_nodata=np.nan,
-                            resampling=Resampling.bilinear,
-                            warp_mem_limit=TILE_WARP_MEM_MB,
-                        )
+
+                    # 5. 一次性完成所有展示通道的高速局部重投影（仅消耗数毫秒）
+                    reproject(
+                        source=sub_data.astype("float32"),
+                        destination=dst_data,
+                        src_transform=sub_transform,
+                        src_crs=src.crs,
+                        src_nodata=src.nodata,
+                        dst_transform=dst_transform,
+                        dst_crs="EPSG:3857",
+                        dst_nodata=np.nan,
+                        resampling=Resampling.bilinear,
+                        warp_mem_limit=TILE_WARP_MEM_MB,
+                    )
+
+                    # 6. 若全是 NaN，快速返回全透明 PNG
+                    if not np.any(np.isfinite(dst_data)):
+                        return _transparent_png()
     except HTTPException:
         raise
     except RasterioIOError as exc:
@@ -529,7 +577,7 @@ def _render_tile(path: Path, z: int, x: int, y: int) -> bytes:
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"瓦片渲染失败: {exc}") from exc
 
-    return _to_png(data)
+    return _to_png(dst_data)
 
 
 def _tile_bounds_3857(z: int, x: int, y: int) -> tuple[float, float, float, float]:

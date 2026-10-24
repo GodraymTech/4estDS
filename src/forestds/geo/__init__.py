@@ -436,8 +436,19 @@ def estimate_raster_effective_area(
     if not inferred_area_m2 or inferred_area_m2 <= 0:
         return None, src.nodata
 
+    # 遥感无人机正射影像往往几十 GB，若无金字塔且尺寸较大，绝不能无金字塔全图下采样
+    # 否则 GDAL 会遍历全盘数据块导致严重的 I/O 卡死（在跨 WSL/网络路径下耗时数分钟）
+    has_ovr = False
     try:
-        if len(src.overviews(1)) > 0:
+        has_ovr = bool(src.overviews(1))
+    except Exception:
+        has_ovr = False
+
+    if not has_ovr and (src.width > 1024 or src.height > 1024):
+        return round(inferred_area_m2 / 10000.0, 4), src.nodata
+
+    try:
+        if has_ovr:
             factors = src.overviews(1)
             decim = factors[-1]
             ov_h = int(src.height // decim)

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from loguru import logger as log
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
@@ -31,6 +33,9 @@ from ..schemas import (
     AssetCogConvertOut,
     AssetCogConvertRequest,
     AssetCogStatusOut,
+    AssetDiskUsageOut,
+    AssetTaskCreateRequest,
+    AssetTaskStateOut,
     AssetDeletePreview,
     AssetInspectOut,
     AssetInspectRequest,
@@ -45,6 +50,7 @@ from ..schemas import (
     VectorImportRequest,
     ParsedVectorLayerOut,
     CustomVectorLayerCreate,
+    CustomVectorLayerUpdate,
     CustomVectorLayerItem,
     CustomVectorLayerDetailOut,
     VectorExportShapefileRequest,
@@ -273,6 +279,80 @@ def inspect_asset_image(body: AssetInspectRequest) -> AssetInspectOut:
         geo_error=geo_error,
         estimated_cog_seconds=estimated_cog_seconds,
     )
+
+
+@router.get("/disk-usage", response_model=AssetDiskUsageOut, summary="获取指定路径或默认受管目录的磁盘空间容量")
+def get_asset_disk_usage(target_dir: str | None = Query(None, description="目标目录路径")) -> AssetDiskUsageOut:
+    from ...preprocess.asset_tasks import get_disk_space_info
+    info = get_disk_space_info(target_dir)
+    return AssetDiskUsageOut(**info)
+
+
+@router.post("/tasks", response_model=AssetTaskStateOut, summary="提交异步资产任务 (COG转码/OVR构建/文件移动)")
+def create_asset_task(body: AssetTaskCreateRequest, db_url: str | None = Depends(get_db_url)) -> AssetTaskStateOut:
+    from ...preprocess.asset_tasks import AssetTaskManager
+    mgr = AssetTaskManager()
+
+    active_existing = mgr.get_active_task_for_tiff(body.phase_id, body.tiff_id)
+    if active_existing:
+        raise HTTPException(
+            status_code=409,
+            detail=f"该资产正在执行后台优化或迁移任务 ({active_existing.task_id}, {active_existing.status})，请勿重复提交",
+        )
+
+    if body.task_type == "convert_cog":
+        state = mgr.submit_convert_cog(
+            phase_id=body.phase_id,
+            tiff_id=body.tiff_id,
+            source_path=body.source_path,
+            target_mode=body.target_mode or "local",
+            custom_target_dir=body.custom_target_dir,
+            db_url=db_url,
+        )
+    elif body.task_type == "build_ovr":
+        state = mgr.submit_build_ovr(
+            phase_id=body.phase_id,
+            tiff_id=body.tiff_id,
+            source_path=body.source_path,
+            db_url=db_url,
+        )
+    elif body.task_type == "move_file":
+        if not body.target_dir:
+            raise HTTPException(status_code=400, detail="移动文件任务必须指定 target_dir")
+        state = mgr.submit_move_file(
+            phase_id=body.phase_id,
+            tiff_id=body.tiff_id,
+            source_path=body.source_path,
+            target_dir=body.target_dir,
+            db_url=db_url,
+        )
+    else:
+        raise HTTPException(status_code=400, detail=f"不支持的资产任务类型: {body.task_type}")
+
+    return AssetTaskStateOut(**state.to_dict())
+
+
+@router.get("/tasks/active", response_model=list[AssetTaskStateOut], summary="获取当前所有处于运行或排队状态的资产任务")
+def list_active_asset_tasks() -> list[AssetTaskStateOut]:
+    from ...preprocess.asset_tasks import AssetTaskManager
+    active = AssetTaskManager().list_active_tasks()
+    return [AssetTaskStateOut(**t.to_dict()) for t in active]
+
+
+@router.get("/tasks/{task_id}", response_model=AssetTaskStateOut, summary="查询单个资产任务状态与进度")
+def get_asset_task_status(task_id: str) -> AssetTaskStateOut:
+    from ...preprocess.asset_tasks import AssetTaskManager
+    task = AssetTaskManager().get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail=f"未找到资产任务: {task_id}")
+    return AssetTaskStateOut(**task.to_dict())
+
+
+@router.post("/tasks/{task_id}/cancel", summary="取消/强杀指定的资产维护任务")
+def cancel_asset_task_endpoint(task_id: str) -> dict[str, Any]:
+    from ...preprocess.asset_tasks import AssetTaskManager
+    cancelled = AssetTaskManager().cancel_task(task_id)
+    return {"task_id": task_id, "cancelled": cancelled, "message": "已成功取消任务" if cancelled else "任务不存在或已完成"}
 
 
 @router.get("/cog-status", response_model=AssetCogStatusOut, summary="获取指定 TIFF 的物理真实转码进度与 ETA")
@@ -953,7 +1033,7 @@ def list_custom_vectors_endpoint(db_url: str | None = Depends(get_db_url)) -> li
     from ...db.schema import get_db_connection
     conn = get_db_connection(db_url)
     rows = conn.execute(
-        "SELECT layer_id, name, category, feature_count, geometry_types, bbox_json, style_json, file_size_bytes, created_at, updated_at "
+        "SELECT layer_id, name, category, tract_id, feature_count, geometry_types, bbox_json, style_json, file_size_bytes, created_at, updated_at "
         "FROM custom_vector_layers ORDER BY updated_at DESC"
     ).fetchall()
     out = []
@@ -963,6 +1043,7 @@ def list_custom_vectors_endpoint(db_url: str | None = Depends(get_db_url)) -> li
                 layer_id=r["layer_id"],
                 name=r["name"],
                 category=r["category"],
+                tract_id=r["tract_id"] if "tract_id" in r.keys() else None,
                 feature_count=r["feature_count"],
                 geometry_types=json.loads(r["geometry_types"] or "[]"),
                 bbox=json.loads(r["bbox_json"]) if r["bbox_json"] else None,
@@ -1019,15 +1100,17 @@ def create_custom_vector_endpoint(
 
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     conn = get_db_connection(db_url)
+    tract_id_val = body.tract_id.strip() if body.tract_id and body.tract_id.strip() else None
     with conn:
         conn.execute(
             "INSERT INTO custom_vector_layers "
-            "(layer_id, name, category, feature_count, geometry_types, bbox_json, style_json, file_path, source_crs, file_size_bytes, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(layer_id, name, category, tract_id, feature_count, geometry_types, bbox_json, style_json, file_path, source_crs, file_size_bytes, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 layer_id,
                 body.name,
                 body.category,
+                tract_id_val,
                 len(features),
                 json.dumps(sorted(list(geom_types))),
                 json.dumps(total_bbox) if total_bbox else None,
@@ -1044,6 +1127,7 @@ def create_custom_vector_endpoint(
         layer_id=layer_id,
         name=body.name,
         category=body.category,
+        tract_id=tract_id_val,
         feature_count=len(features),
         geometry_types=sorted(list(geom_types)),
         bbox=total_bbox,
@@ -1075,6 +1159,7 @@ def get_custom_vector_endpoint(layer_id: str, db_url: str | None = Depends(get_d
         layer_id=row["layer_id"],
         name=row["name"],
         category=row["category"],
+        tract_id=row["tract_id"] if "tract_id" in row.keys() else None,
         feature_count=row["feature_count"],
         geometry_types=json.loads(row["geometry_types"] or "[]"),
         bbox=json.loads(row["bbox_json"]) if row["bbox_json"] else None,
@@ -1083,6 +1168,63 @@ def get_custom_vector_endpoint(layer_id: str, db_url: str | None = Depends(get_d
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         geojson=geojson_data,
+    )
+
+
+@router.patch("/custom-vectors/{layer_id}", response_model=CustomVectorLayerItem, summary="修改自定义矢量图层元数据")
+def update_custom_vector_endpoint(
+    layer_id: str,
+    body: CustomVectorLayerUpdate,
+    db_url: str | None = Depends(get_db_url),
+) -> CustomVectorLayerItem:
+    from ...db.schema import get_db_connection
+
+    conn = get_db_connection(db_url)
+    row = conn.execute(
+        "SELECT * FROM custom_vector_layers WHERE layer_id = ?",
+        (layer_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="指定的矢量图层不存在")
+
+    new_name = body.name.strip() if body.name is not None and body.name.strip() else row["name"]
+    new_cat = body.category.strip() if body.category is not None and body.category.strip() else row["category"]
+    new_tract_id = row["tract_id"] if "tract_id" in row.keys() else None
+    if body.tract_id is not None:
+        new_tract_id = body.tract_id.strip() if body.tract_id.strip() else None
+
+    new_style_json = (
+        json.dumps(body.style_config, ensure_ascii=False) if body.style_config is not None else row["style_json"]
+    )
+    now = datetime.now(timezone.utc).isoformat()
+
+    with conn:
+        conn.execute(
+            """
+            UPDATE custom_vector_layers
+            SET name = ?, category = ?, tract_id = ?, style_json = ?, updated_at = ?
+            WHERE layer_id = ?
+            """,
+            (new_name, new_cat, new_tract_id, new_style_json, now, layer_id),
+        )
+
+    updated_row = conn.execute(
+        "SELECT * FROM custom_vector_layers WHERE layer_id = ?",
+        (layer_id,),
+    ).fetchone()
+
+    return CustomVectorLayerItem(
+        layer_id=updated_row["layer_id"],
+        name=updated_row["name"],
+        category=updated_row["category"],
+        tract_id=updated_row["tract_id"] if "tract_id" in updated_row.keys() else None,
+        feature_count=updated_row["feature_count"],
+        geometry_types=json.loads(updated_row["geometry_types"] or "[]"),
+        bbox=json.loads(updated_row["bbox_json"]) if updated_row["bbox_json"] else None,
+        style_config=json.loads(updated_row["style_json"] or "{}"),
+        file_size_bytes=updated_row["file_size_bytes"],
+        created_at=updated_row["created_at"],
+        updated_at=updated_row["updated_at"],
     )
 
 
@@ -1132,7 +1274,42 @@ def export_shapefile_endpoint(
 
     try:
         gdf = gpd.GeoDataFrame.from_features(features, crs="EPSG:4326")
+        if gdf.empty:
+            raise ValueError("矢量数据不包含任何要素")
+
+        # 1. 过滤同质几何类型，避免 Shapefile 不支持混合类型导致崩溃
+        geom_types = gdf.geometry.type.unique()
+        if len(geom_types) > 1:
+            # 统计各类型要素数量，保留主流几何类型
+            type_counts = gdf.geometry.type.value_counts()
+            dominant_type = type_counts.index[0]
+            gdf = gdf[gdf.geometry.type == dominant_type]
+
+        # 2. 字段名 10 字符截断与冲突去重映射（ESRI DBF 强制标准）
+        col_rename_map = {}
+        used_cols = set()
+        for col in gdf.columns:
+            if col == "geometry":
+                continue
+            base = col[:10]
+            candidate = base
+            counter = 1
+            while candidate in used_cols:
+                suffix = f"_{counter}"
+                candidate = f"{base[:10 - len(suffix)]}{suffix}"
+                counter += 1
+            used_cols.add(candidate)
+            if candidate != col:
+                col_rename_map[col] = candidate
+
+        if col_rename_map:
+            gdf = gdf.rename(columns=col_rename_map)
+
         gdf.to_file(shp_path, driver="ESRI Shapefile", encoding="utf-8")
+
+        # 3. 显式写入 .cpg 编码声明文件，确保 ArcGIS 等打开时中文绝不乱码
+        cpg_path = temp_dir / f"{clean_stem}.cpg"
+        cpg_path.write_text("UTF-8\n", encoding="utf-8")
 
         zip_path = temp_dir / f"{clean_stem}.zip"
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:

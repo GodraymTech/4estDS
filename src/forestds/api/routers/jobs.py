@@ -82,6 +82,48 @@ def _job_status(value: str | None) -> JobStatus:
         return JobStatus.running
 
 
+def reconcile_zombie_runs(db_url: str | None = None) -> int:
+    """自动清理并校准异常中断的孤儿作业。
+
+    当本机没有正在运行的推理 Worker 进程时，所有仍处于 running 或 queued 的作业
+    显然已被异常打断（例如 Worker OOM 崩溃、掉电或被 kill -9）。将其校准为 failed，
+    避免前端无限轮询并永久错误显示为「推理中」。
+    """
+    try:
+        from ...worker.control import _local_worker_roots
+        from ...db import writer
+        from ...db.schema import get_db_connection
+        from loguru import logger as log
+
+        # 若当前有活跃的 worker 进程在运行，不进行全局清算
+        if _local_worker_roots():
+            return 0
+
+        conn = get_db_connection(db_url)
+        try:
+            rows = conn.execute(
+                "SELECT run_id, task_type, duration_s FROM runs "
+                "WHERE status IN ('running', 'queued') AND task_type IN ('infer', 'batch', 'review')"
+            ).fetchall()
+            if not rows:
+                return 0
+
+            for r in rows:
+                writer.finish_run_log(
+                    r["run_id"],
+                    "failed",
+                    url=db_url,
+                    duration_s=r["duration_s"],
+                    error="后台推理 Worker 进程已退出，未完成的作业已自动终止",
+                )
+            log.info("已自动对账校准 {} 个异常中断的孤儿作业为 failed", len(rows))
+            return len(rows)
+        finally:
+            conn.close()
+    except Exception:
+        return 0
+
+
 @router.get("", response_model=list[JobHistoryItem], summary="列出作业历史")
 def list_jobs(
     task_type: str | None = Query(None),
@@ -93,6 +135,9 @@ def list_jobs(
     db_url: str | None = Depends(get_db_url),
 ) -> list[JobHistoryItem]:
     from ...db import reader
+
+    # 尝试自动校准异常掉线孤儿作业
+    reconcile_zombie_runs(db_url)
 
     resolved_task_type = task_type if isinstance(task_type, str) else None
     resolved_phase_id = phase_id if isinstance(phase_id, str) else None

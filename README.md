@@ -332,3 +332,7 @@ cd web && mise exec -- pnpm run build
 ```
 
 历史上全仓 `pytest` 可能会收集到 `scratch/` 下依赖本地数据的脚本；日常验证优先使用 `pytest tests -q`。
+
+# 临时
+
+1.

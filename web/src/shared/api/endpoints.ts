@@ -4,6 +4,9 @@ import type {
   AssetCogCancelOut,
   AssetCogConvertResult,
   AssetCogStatusOut,
+  AssetDiskUsageResult,
+  AssetTaskCreateRequest,
+  AssetTaskStateResult,
   AssetInspectRequest,
   AssetInspectResult,
   AssetDeletePreview,
@@ -180,6 +183,21 @@ export const endpoints = {
   inspectAssetImage: (body: AssetInspectRequest): Promise<AssetInspectResult> =>
     apiPostJson("/assets/inspect-image", body),
 
+  getAssetDiskUsage: (targetDir?: string): Promise<AssetDiskUsageResult> =>
+    apiGet(`/assets/disk-usage${targetDir ? `?target_dir=${encodeURIComponent(targetDir)}` : ""}`),
+
+  createAssetTask: (body: AssetTaskCreateRequest): Promise<AssetTaskStateResult> =>
+    apiPostJson("/assets/tasks", body),
+
+  listActiveAssetTasks: (): Promise<AssetTaskStateResult[]> =>
+    apiGet("/assets/tasks/active"),
+
+  getAssetTask: (taskId: string): Promise<AssetTaskStateResult> =>
+    apiGet(`/assets/tasks/${encodeURIComponent(taskId)}`),
+
+  cancelAssetTask: (taskId: string): Promise<{ task_id: string; cancelled: boolean; message: string }> =>
+    apiPostJson(`/assets/tasks/${encodeURIComponent(taskId)}/cancel`, {}),
+
   convertAssetCog: (inputPath: string): Promise<AssetCogConvertResult> =>
     apiPostJson("/assets/convert-cog", { input_path: inputPath }),
 
@@ -253,6 +271,7 @@ export const endpoints = {
   createCustomVectorLayer: (body: {
     name: string;
     category?: string;
+    tract_id?: string | null;
     geojson: any;
     style_config?: any;
     source_crs?: string | null;
@@ -261,6 +280,12 @@ export const endpoints = {
 
   getCustomVectorLayer: (layerId: string): Promise<CustomVectorLayerDetailOut> =>
     apiGet(`/assets/custom-vectors/${encodeURIComponent(layerId)}`),
+
+  updateCustomVectorLayer: (
+    layerId: string,
+    body: { name?: string; category?: string; tract_id?: string | null; style_config?: any },
+  ): Promise<CustomVectorLayerItem> =>
+    apiPatchJson(`/assets/custom-vectors/${encodeURIComponent(layerId)}`, body),
 
   deleteCustomVectorLayer: (layerId: string): Promise<{ status: string }> =>
     apiDelete(`/assets/custom-vectors/${encodeURIComponent(layerId)}`),

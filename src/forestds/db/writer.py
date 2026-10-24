@@ -100,21 +100,21 @@ def _resolve_admin(
     return format_region_id(resolved_city, resolved_county), resolved_city, resolved_county, resolved_town
 
 
-def _path_version(path: str | None) -> str:
-    return _dump({_today_key(): path}) if path else "{}"
+def _path_version(path: str | Path | None) -> str:
+    return _dump({_today_key(): str(path)}) if path else "{}"
 
 
-def _merge_path_version(raw: str | None, path: str | None) -> str:
+def _merge_path_version(raw: str | None, path: str | Path | None) -> str:
     data = _loads(raw, {})
     if path:
-        data[_today_key()] = path
+        data[_today_key()] = str(path)
     return _dump(data)
 
 
-def _merge_multisource(raw: str | None, source_type: str, path: str) -> str:
+def _merge_multisource(raw: str | None, source_type: str, path: str | Path) -> str:
     data = _loads(raw, {})
     bucket = data.setdefault(source_type, {})
-    bucket[_today_key()] = path
+    bucket[_today_key()] = str(path)
     return _dump(data)
 
 

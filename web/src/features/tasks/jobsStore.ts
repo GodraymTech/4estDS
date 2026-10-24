@@ -37,9 +37,25 @@ export interface FormDraft {
   las: string;
 }
 
+function getSavedTaskType(): "fast" | "fine" {
+  try {
+    const raw = localStorage.getItem("4estds.tasks.queue.v1");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const saved = parsed?.state?.lastTaskType;
+      if (saved === "fine" || saved === "fast") {
+        return saved;
+      }
+    }
+  } catch {}
+  return "fast";
+}
+
+const initialTaskType = typeof window !== "undefined" ? getSavedTaskType() : "fast";
+
 export const EMPTY_DRAFT: FormDraft = {
   inputPath: "",
-  taskType: "fast",
+  taskType: initialTaskType,
   tractId: "",
   phaseId: "",
   tileSize: null,
@@ -56,6 +72,7 @@ export const EMPTY_DRAFT: FormDraft = {
 interface JobsState {
   submitted: SubmittedJob[];
   draft: FormDraft;
+  lastTaskType: "fast" | "fine";
 
   addJob: (job: SubmittedJob) => void;
   clearSubmitted: () => void;
@@ -68,24 +85,37 @@ interface JobsState {
 
 export const useJobsStore = create<JobsState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       submitted: [],
-      draft: EMPTY_DRAFT,
+      lastTaskType: initialTaskType,
+      draft: { ...EMPTY_DRAFT, taskType: initialTaskType },
 
       addJob: (job) => set((s) => ({ submitted: [job, ...s.submitted] })),
 
       clearSubmitted: () => set({ submitted: [] }),
 
-      patchDraft: (patch) => set((s) => ({ draft: { ...s.draft, ...patch } })),
+      patchDraft: (patch) =>
+        set((s) => ({
+          draft: { ...s.draft, ...patch },
+          ...(patch.taskType ? { lastTaskType: patch.taskType } : {}),
+        })),
 
       clearDraftInput: () => set((s) => ({ draft: { ...s.draft, inputPath: "" } })),
 
-      resetDraft: () => set({ draft: EMPTY_DRAFT }),
+      resetDraft: () => {
+        const remembered = get().lastTaskType || "fast";
+        set({ draft: { ...EMPTY_DRAFT, taskType: remembered } });
+      },
     }),
     {
       name: "4estds.tasks.queue.v1",
-      // 仅持久化已提交作业；表单草稿由路由参数及当前操作驱动，不持久化避免残留污染。
-      partialize: (s) => ({ submitted: s.submitted }),
+      // 持久化已提交作业及用户上一次选定的任务类型(速检/精检)
+      partialize: (s) => ({ submitted: s.submitted, lastTaskType: s.lastTaskType }),
+      onRehydrateStorage: () => (state) => {
+        if (state?.lastTaskType) {
+          state.draft.taskType = state.lastTaskType;
+        }
+      },
     },
   ),
 );

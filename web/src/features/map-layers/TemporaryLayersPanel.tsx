@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Button,
   Checkbox,
@@ -6,6 +6,7 @@ import {
   Input,
   Modal,
   Radio,
+  Select,
   Space,
   Spin,
   Tag,
@@ -22,6 +23,7 @@ import {
   AimOutlined,
   ClearOutlined,
   CloseOutlined,
+  CheckOutlined,
   FolderOpenOutlined,
   InboxOutlined,
   PlusOutlined,
@@ -74,6 +76,8 @@ interface TemporaryLayersPanelProps {
   onOpenAttributeTable?: (id: string) => void;
   onToggleEdit?: (id: string) => void;
   editingLayerId?: string | null;
+  onRenameLayer?: (id: string, newName: string) => void;
+  onReorderLayers?: (fromIndex: number, toIndex: number) => void;
   onRemoveLayer: (id: string) => void;
   onClearAll: () => void;
   onZoomToLayer: (layer: TempMapLayer) => void;
@@ -91,6 +95,8 @@ export function TemporaryLayersPanel({
   onOpenAttributeTable,
   onToggleEdit,
   editingLayerId,
+  onRenameLayer,
+  onReorderLayers,
   onRemoveLayer,
   onClearAll,
   onZoomToLayer,
@@ -162,12 +168,25 @@ export function TemporaryLayersPanel({
             />
           </div>
         ) : (
-          layers.map((layer) => (
+          layers.map((layer, index) => (
             <LayerItemRow
               key={layer.id}
               layer={layer}
+              index={index}
+              totalLayers={layers.length}
               onToggleVisibility={onToggleVisibility}
               onChangeColor={onChangeColor}
+              onRenameLayer={onRenameLayer}
+              onMoveUp={
+                index > 0 && onReorderLayers
+                  ? () => onReorderLayers(index, index - 1)
+                  : undefined
+              }
+              onMoveDown={
+                index < layers.length - 1 && onReorderLayers
+                  ? () => onReorderLayers(index, index + 1)
+                  : undefined
+              }
               onOpenSymbology={() => setSymbologyTargetLayer(layer)}
               onOpenAttributeTable={onOpenAttributeTable}
               onToggleEdit={onToggleEdit}
@@ -220,6 +239,9 @@ export function TemporaryLayersPanel({
       {importModalOpen && (
         <ImportLayerModal
           open={importModalOpen}
+          currentLayers={layers}
+          onFocusLayer={onZoomToLayer}
+          onToggleVisible={(id) => onToggleVisibility(id, true)}
           existingColors={layers.map((l) => l.color)}
           onClose={() => setImportModalOpen(false)}
           onSuccess={(newLayer) => {
@@ -260,8 +282,13 @@ export function TemporaryLayersPanel({
 
 function LayerItemRow({
   layer,
+  index: _index,
+  totalLayers: _totalLayers,
   onToggleVisibility,
   onChangeColor,
+  onRenameLayer,
+  onMoveUp,
+  onMoveDown,
   onOpenSymbology,
   onOpenAttributeTable,
   onToggleEdit,
@@ -273,8 +300,13 @@ function LayerItemRow({
   onIngestLayer,
 }: {
   layer: TempMapLayer;
+  index: number;
+  totalLayers: number;
   onToggleVisibility: (id: string, visible: boolean) => void;
   onChangeColor: (id: string, color: string) => void;
+  onRenameLayer?: (id: string, newName: string) => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
   onOpenSymbology: () => void;
   onOpenAttributeTable?: (id: string) => void;
   onToggleEdit?: (id: string) => void;
@@ -286,6 +318,19 @@ function LayerItemRow({
   onIngestLayer: () => void;
 }) {
   const [legendOpen, setLegendOpen] = useState(false);
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [editingName, setEditingName] = useState(layer.name);
+
+  const handleSaveRename = () => {
+    const trimmed = editingName.trim();
+    if (!trimmed) {
+      message.warning("图层名称不能为空");
+      return;
+    }
+    onRenameLayer?.(layer.id, trimmed);
+    setIsRenaming(false);
+    message.success(`图层已重命名为 [${trimmed}]`);
+  };
 
   const geomLabel = (layer.geometryTypes || []).map((t) => {
     if (t.includes("Point")) return "点";
@@ -303,6 +348,38 @@ function LayerItemRow({
 
   const moreMenuItems: MenuProps["items"] = [
     {
+      key: "rename",
+      icon: <EditOutlined />,
+      label: "重命名",
+      onClick: () => {
+        setEditingName(layer.name);
+        setIsRenaming(true);
+      },
+    },
+    ...(onMoveUp
+      ? [
+          {
+            key: "move_up",
+            icon: <UpOutlined />,
+            label: "上移一层",
+            onClick: onMoveUp,
+          },
+        ]
+      : []),
+    ...(onMoveDown
+      ? [
+          {
+            key: "move_down",
+            icon: <DownOutlined />,
+            label: "下移一层",
+            onClick: onMoveDown,
+          },
+        ]
+      : []),
+    {
+      type: "divider" as const,
+    },
+    {
       key: "symbology",
       icon: <BgColorsOutlined />,
       label: "样式配置",
@@ -315,7 +392,7 @@ function LayerItemRow({
       onClick: () => onOpenAttributeTable?.(layer.id),
     },
     {
-      type: "divider",
+      type: "divider" as const,
     },
     {
       key: "export_geojson",
@@ -330,16 +407,16 @@ function LayerItemRow({
       onClick: onExportShapefile,
     },
     {
-      type: "divider",
+      type: "divider" as const,
     },
     {
       key: "ingest",
       icon: <CloudUploadOutlined style={{ color: "#38bdf8" }} />,
-      label: "存入服务器数据库",
+      label: "导出到服务器",
       onClick: onIngestLayer,
     },
     {
-      type: "divider",
+      type: "divider" as const,
     },
     {
       key: "delete",
@@ -369,9 +446,43 @@ function LayerItemRow({
         />
 
         <div style={LAYER_INFO_BOX}>
-          <div style={LAYER_NAME_LINE} title={layer.name}>
-            {layer.name}
-          </div>
+          {isRenaming ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 4, width: "100%" }}>
+              <Input
+                size="small"
+                value={editingName}
+                onChange={(e) => setEditingName(e.target.value)}
+                onPressEnter={handleSaveRename}
+                autoFocus
+                style={{ height: 22, fontSize: 11, padding: "0 4px", flex: 1 }}
+              />
+              <Button
+                type="text"
+                size="small"
+                icon={<CheckOutlined style={{ fontSize: 11, color: "#10b981" }} />}
+                style={{ width: 20, height: 20, padding: 0 }}
+                onClick={handleSaveRename}
+              />
+              <Button
+                type="text"
+                size="small"
+                icon={<CloseOutlined style={{ fontSize: 11, color: "#94a3b8" }} />}
+                style={{ width: 20, height: 20, padding: 0 }}
+                onClick={() => setIsRenaming(false)}
+              />
+            </div>
+          ) : (
+            <div
+              style={LAYER_NAME_LINE}
+              title={`${layer.name} (双击重命名)`}
+              onDoubleClick={() => {
+                setEditingName(layer.name);
+                setIsRenaming(true);
+              }}
+            >
+              {layer.name}
+            </div>
+          )}
           <div style={LAYER_META_LINE}>
             <span style={META_BADGE}>{geomLabel || "要素"}</span>
             <span>{layer.featureCount} 项</span>
@@ -484,11 +595,17 @@ function LayerItemRow({
 
 function ImportLayerModal({
   open,
+  currentLayers = [],
+  onFocusLayer,
+  onToggleVisible,
   existingColors,
   onClose,
   onSuccess,
 }: {
   open: boolean;
+  currentLayers?: TempMapLayer[];
+  onFocusLayer?: (layer: TempMapLayer) => void;
+  onToggleVisible?: (layerId: string) => void;
   existingColors: string[];
   onClose: () => void;
   onSuccess: (layer: TempMapLayer) => void;
@@ -499,6 +616,42 @@ function ImportLayerModal({
   const [loading, setLoading] = useState(false);
   const [libraryItems, setLibraryItems] = useState<CustomVectorLayerItem[]>([]);
   const [libraryLoading, setLibraryLoading] = useState(false);
+
+  // 资产库编辑状态 (名称与地块)
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [editTractId, setEditTractId] = useState<string | null>(null);
+  const [renamingLoading, setRenamingLoading] = useState(false);
+
+  // 地块列表与映射
+  const [tractMap, setTractMap] = useState<Map<string, string>>(new Map());
+  const [tractList, setTractList] = useState<Array<{ id: string; name: string }>>([]);
+
+  useEffect(() => {
+    if (open) {
+      endpoints.listTracts()
+        .then((res: any[]) => {
+          const map = new Map<string, string>();
+          const list: Array<{ id: string; name: string }> = [];
+          const seen = new Set<string>();
+          for (const t of res || []) {
+            const id = t.tract_pk || t.tract_id;
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            const regionParts = [t.city, t.county, t.town].filter(Boolean);
+            const regionStr = regionParts.length > 0 ? regionParts.join("-") : "";
+            const displayName = regionStr ? `${regionStr}-${t.tract_id}` : t.tract_id;
+            map.set(id, displayName);
+            map.set(t.tract_id, displayName);
+            if (t.tract_pk) map.set(t.tract_pk, displayName);
+            list.push({ id, name: displayName });
+          }
+          setTractMap(map);
+          setTractList(list);
+        })
+        .catch(() => {});
+    }
+  }, [open]);
 
   // 轮转选取下一个推荐的对比色
   const pickNextColor = (): string => {
@@ -522,6 +675,34 @@ function ImportLayerModal({
     }
   };
 
+  const handleStartRename = (item: CustomVectorLayerItem) => {
+    setRenamingId(item.layer_id);
+    setRenameValue(item.name);
+    setEditTractId(item.tract_id || null);
+  };
+
+  const handleSaveRename = async (layerId: string) => {
+    const trimmed = renameValue.trim();
+    if (!trimmed) {
+      message.warning("图层名称不能为空");
+      return;
+    }
+    setRenamingLoading(true);
+    try {
+      await endpoints.updateCustomVectorLayer(layerId, {
+        name: trimmed,
+        tract_id: editTractId || "",
+      });
+      message.success("已更新资产信息");
+      setRenamingId(null);
+      fetchLibrary();
+    } catch (err: any) {
+      message.error(err.message || "更新资产失败");
+    } finally {
+      setRenamingLoading(false);
+    }
+  };
+
   const handleParseServer = async () => {
     const trimmed = serverPath.trim();
     if (!trimmed) {
@@ -533,6 +714,21 @@ function ImportLayerModal({
     setLoading(true);
     try {
       const res: ParsedVectorLayerOut = await endpoints.parseVector(normalized);
+
+      // 防重复导入检查
+      const existing = currentLayers.find(
+        (l) => l.name === res.layer_name && l.featureCount === res.feature_count
+      );
+      if (existing) {
+        message.info(`图层 [${existing.name}] 已在工作区中，已为您定位`);
+        if (!existing.visible && onToggleVisible) {
+          onToggleVisible(existing.id);
+        }
+        onFocusLayer?.(existing);
+        onClose();
+        return;
+      }
+
       const chosenColor = pickNextColor();
       const newLayer: TempMapLayer = {
         id: `temp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -580,12 +776,27 @@ function ImportLayerModal({
   };
 
   const handleLoadFromLibrary = async (item: CustomVectorLayerItem) => {
+    // 稳定 ID 防重复导入
+    const stableId = `asset_${item.layer_id}`;
+    const existing = currentLayers.find(
+      (l) => l.id === stableId || (l.name === item.name && l.featureCount === item.feature_count)
+    );
+    if (existing) {
+      message.info(`图层 [${existing.name}] 已在工作区中，已为您定位`);
+      if (!existing.visible && onToggleVisible) {
+        onToggleVisible(existing.id);
+      }
+      onFocusLayer?.(existing);
+      onClose();
+      return;
+    }
+
     setLoading(true);
     try {
       const detail = await endpoints.getCustomVectorLayer(item.layer_id);
       const chosenColor = pickNextColor();
       const newLayer: TempMapLayer = {
-        id: `temp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: stableId,
         name: detail.name,
         visible: true,
         color: chosenColor,
@@ -749,14 +960,84 @@ function ImportLayerModal({
                   }}
                 >
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <span style={{ fontWeight: 600, fontSize: 13 }}>{item.name}</span>
-                      <Tag color="cyan" style={{ fontSize: 10, margin: 0 }}>{item.category || "通用"}</Tag>
-                    </div>
-                    <div style={{ fontSize: 11, color: "var(--glass-muted, #94a3b8)", marginTop: 2, display: "flex", gap: 8 }}>
-                      <span>{item.geometry_types?.join("/") || "要素"}</span>
-                      <span>{item.feature_count} 要素</span>
-                      <span>{item.created_at?.slice(0, 10)}</span>
+                    {renamingId === item.layer_id ? (
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
+                        <Input
+                          size="small"
+                          value={renameValue}
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          onPressEnter={() => handleSaveRename(item.layer_id)}
+                          placeholder="资产名称"
+                          style={{ width: 130, height: 24, fontSize: 12 }}
+                          autoFocus
+                        />
+                        <Select
+                          size="small"
+                          allowClear
+                          placeholder="归属地块 (可选)"
+                          value={editTractId || undefined}
+                          onChange={(val) => setEditTractId(val || null)}
+                          style={{ width: 140, fontSize: 11 }}
+                          options={tractList.map((t) => ({ label: t.name, value: t.id }))}
+                        />
+                        <Button
+                          type="primary"
+                          size="small"
+                          icon={<CheckOutlined />}
+                          loading={renamingLoading}
+                          onClick={() => handleSaveRename(item.layer_id)}
+                          style={{ height: 24, padding: "0 6px" }}
+                        />
+                        <Button
+                          size="small"
+                          icon={<CloseOutlined />}
+                          onClick={() => setRenamingId(null)}
+                          style={{ height: 24, padding: "0 6px" }}
+                        />
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <span style={{ fontWeight: 600, fontSize: 13 }}>{item.name}</span>
+                        <Tooltip title="编辑图层名称与归属地块">
+                          <Button
+                            type="text"
+                            size="small"
+                            icon={<EditOutlined style={{ fontSize: 11, color: "var(--glass-muted, #94a3b8)" }} />}
+                            style={{ width: 20, height: 20, padding: 0 }}
+                            onClick={() => handleStartRename(item)}
+                          />
+                        </Tooltip>
+                        <Tag color="cyan" style={{ fontSize: 10, margin: 0 }}>{item.category || "通用"}</Tag>
+                      </div>
+                    )}
+                    <div
+                      style={{
+                        fontSize: 11,
+                        marginTop: 2,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <span
+                        style={{
+                          color: "#38bdf8",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          flexShrink: 1,
+                          minWidth: 0,
+                          maxWidth: 140,
+                        }}
+                        title={item.tract_id ? (tractMap.get(item.tract_id) || item.tract_id) : "全域通用"}
+                      >
+                        {item.tract_id ? (tractMap.get(item.tract_id) || item.tract_id) : "全域通用"}
+                      </span>
+                      <span style={{ color: "rgba(255, 255, 255, 0.25)", flexShrink: 0 }}>|</span>
+                      <span style={{ color: "var(--glass-muted, #94a3b8)", flexShrink: 0, whiteSpace: "nowrap" }}>
+                        {item.geometry_types?.join("/") || "要素"} {item.feature_count} 要素 {item.created_at?.slice(0, 10)}
+                      </span>
                     </div>
                   </div>
                   <Space size={4}>

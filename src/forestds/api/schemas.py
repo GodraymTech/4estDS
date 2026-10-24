@@ -721,15 +721,24 @@ class ParsedVectorLayerOut(BaseModel):
 class CustomVectorLayerCreate(BaseModel):
     name: str
     category: str = "default"
+    tract_id: Optional[str] = None
     geojson: dict[str, Any]
     style_config: dict[str, Any] = Field(default_factory=dict)
     source_crs: Optional[str] = None
+
+
+class CustomVectorLayerUpdate(BaseModel):
+    name: Optional[str] = None
+    category: Optional[str] = None
+    tract_id: Optional[str] = None
+    style_config: Optional[dict[str, Any]] = None
 
 
 class CustomVectorLayerItem(BaseModel):
     layer_id: str
     name: str
     category: str
+    tract_id: Optional[str] = None
     feature_count: int
     geometry_types: list[str] = Field(default_factory=list)
     bbox: Optional[list[float]] = None
@@ -746,4 +755,43 @@ class CustomVectorLayerDetailOut(CustomVectorLayerItem):
 class VectorExportShapefileRequest(BaseModel):
     name: str
     geojson: dict[str, Any]
+
+
+class AssetDiskUsageOut(BaseModel):
+    path: str
+    total_bytes: int
+    used_bytes: int
+    free_bytes: int
+    total_gb: float
+    used_gb: float
+    free_gb: float
+    usage_percent: float
+
+
+class AssetTaskCreateRequest(BaseModel):
+    task_type: Literal["convert_cog", "build_ovr", "move_file"]
+    phase_id: str
+    tiff_id: str
+    source_path: str
+    target_mode: Optional[Literal["local", "inplace"]] = "local"
+    custom_target_dir: Optional[str] = None
+    target_dir: Optional[str] = None
+
+
+class AssetTaskStateOut(BaseModel):
+    task_id: str
+    task_type: str
+    phase_id: str
+    tiff_id: str
+    source_path: str
+    target_path: Optional[str] = None
+    status: str
+    progress: float
+    elapsed_seconds: float
+    eta_seconds: float
+    detail: str
+    error: Optional[str] = None
+    created_at: float
+    updated_at: float
+
 

@@ -208,7 +208,7 @@ def check_cog_format(image_path: str | Path) -> str:
 
 
 @lru_cache(maxsize=1024)
-def _inspect_tiff_format_cached(path_str: str, mtime_ns: int) -> str:
+def _inspect_tiff_format_cached(path_str: str, mtime_ns: int, ovr_mtime_ns: int) -> str:
     path = Path(path_str)
     try:
         with rasterio.open(path) as src:
@@ -230,6 +230,11 @@ def _inspect_tiff_format_cached(path_str: str, mtime_ns: int) -> str:
         return TIFF_INVALID
 
 
+def clear_tiff_format_cache() -> None:
+    """显式清空 TIFF 格式检测缓存。"""
+    _inspect_tiff_format_cached.cache_clear()
+
+
 def inspect_tiff_format(image_path: str | Path) -> str:
     """只检查指定 tif(f) 单文件本体；外部 .ovr 不计入 COG。"""
     if rasterio is None:
@@ -249,7 +254,14 @@ def inspect_tiff_format(image_path: str | Path) -> str:
         mtime_ns = path.stat().st_mtime_ns
     except OSError:
         mtime_ns = 0
-    return _inspect_tiff_format_cached(str(path.resolve()), mtime_ns)
+
+    ovr_path = path.with_name(path.name + ".ovr")
+    try:
+        ovr_mtime_ns = ovr_path.stat().st_mtime_ns if ovr_path.is_file() else 0
+    except OSError:
+        ovr_mtime_ns = 0
+
+    return _inspect_tiff_format_cached(str(path.resolve()), mtime_ns, ovr_mtime_ns)
 
 
 def inspect_tiff_error(image_path: str | Path) -> str | None:

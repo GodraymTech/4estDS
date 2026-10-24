@@ -28,8 +28,9 @@ import {
     type BatchInferItem,
     type InputInspectResult,
 } from "../../shared/api";
-import { EMPTY_DRAFT, useJobsStore } from "./jobsStore";
+import { useJobsStore } from "./jobsStore";
 import { ServerFileBrowserModal } from "../../shared/ui/ServerFileBrowserModal";
+import { normalizeUserPath } from "../../shared/lib/platform";
 
 const EXPORT_OPTIONS = [
     { value: "shp", label: "shp" },
@@ -46,6 +47,12 @@ const TASK_TYPE_OPTIONS = [
 const TASK_TYPE_TIP = (
     <div style={{ whiteSpace: "pre-line" }}>
         {`- 红树速检：快速检出所有红树林单木及其死亡植株\n- 树种精检：进一步识别出各植株所属种类，当前支持「秋茄、红海榄、桐花树、木榄、白骨壤、无瓣海桑」`}
+    </div>
+);
+
+const DATA_ID_TIP = (
+    <div style={{ whiteSpace: "pre-line" }}>
+        {`格式为 "20260101"`}
     </div>
 );
 
@@ -72,7 +79,6 @@ export function UploadForm({
 
     const draft = useJobsStore((s) => s.draft);
     const patchDraft = useJobsStore((s) => s.patchDraft);
-    const resetDraft = useJobsStore((s) => s.resetDraft);
     const clearDraftInput = useJobsStore((s) => s.clearDraftInput);
     const addJob = useJobsStore((s) => s.addJob);
 
@@ -105,18 +111,17 @@ export function UploadForm({
         const nextInputPath = searchParams.get("input_path")?.trim() || "";
         const nextTractId = searchParams.get("tract_id")?.trim() || "";
         const nextPhaseId = searchParams.get("phase_id")?.trim() || "";
+        const nextTaskType = searchParams.get("task_type")?.trim();
 
-        if (nextInputPath || nextTractId || nextPhaseId) {
+        if (nextInputPath || nextTractId || nextPhaseId || nextTaskType) {
             patchDraft({
-                ...EMPTY_DRAFT,
-                ...(nextInputPath ? { inputPath: nextInputPath } : {}),
+                ...(nextInputPath ? { inputPath: normalizeUserPath(nextInputPath) } : {}),
                 ...(nextTractId ? { tractId: nextTractId } : {}),
                 ...(nextPhaseId ? { phaseId: nextPhaseId } : {}),
+                ...(nextTaskType === "fast" || nextTaskType === "fine" ? { taskType: nextTaskType } : {}),
             });
-        } else {
-            resetDraft();
         }
-    }, [patchDraft, resetDraft, searchParams]);
+    }, [patchDraft, searchParams]);
 
     useEffect(() => {
         const path = draft.inputPath.trim();
@@ -320,7 +325,19 @@ export function UploadForm({
                     <div className="task-path-control">
                         <Input
                             value={draft.inputPath}
-                            onChange={(e) => patchDraft({ inputPath: e.target.value })}
+                            onChange={(e) => {
+                                const val = e.target.value;
+                                if (/^[a-zA-Z]:[/\\]/.test(val.trim()) || val.trim().startsWith('"') || val.trim().startsWith("'")) {
+                                    patchDraft({ inputPath: normalizeUserPath(val) });
+                                } else {
+                                    patchDraft({ inputPath: val });
+                                }
+                            }}
+                            onBlur={() => {
+                                if (draft.inputPath.trim()) {
+                                    patchDraft({ inputPath: normalizeUserPath(draft.inputPath) });
+                                }
+                            }}
                             placeholder="图像路径"
                             prefix={isBatch ? <FolderOpenOutlined /> : <FileImageOutlined />}
                             disabled={busy}
@@ -371,7 +388,7 @@ export function UploadForm({
                     />
                 </div>
                 <div className="task-field-row">
-                    <FieldLabel title="时相 ID" />
+                    <FieldLabel title="时相 ID"  tooltip={DATA_ID_TIP} />
                     <Input
                         value={draft.phaseId}
                         onChange={(e) => patchDraft({ phaseId: e.target.value })}

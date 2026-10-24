@@ -155,7 +155,7 @@ def inspect_vector_file(file_path: str | Path, layer: str | None = None) -> Vect
         if not source_crs:
             warnings.append("矢量文件缺少 CRS 坐标系定义（如 .prj），导入时将尝试以目标 TIFF 坐标系或 WGS84 解析。")
         if "Point" in geom_types and not crown_col:
-            warnings.append("矢量包含点要素但未检测到冠幅/冠径属性列，导入时将采用默认冠幅尺寸估算。")
+            warnings.append("矢量包含点要素且无冠幅属性列，仅生成定位几何，冠幅与面积将保持为空。")
 
         return VectorInspection(
             filename=p.name,
@@ -325,12 +325,14 @@ def import_vector_to_tiff(
                     center_geom = f"POINT({pt.x} {pt.y})"
 
                     # 半径与冠幅尺寸估算 (米)
-                    r_m = default_crown_diameter_m / 2.0
+                    has_explicit_crown = False
+                    r_m = (default_crown_diameter_m / 2.0) if default_crown_diameter_m else 0.5
                     if crown_size_col and row.get(crown_size_col) is not None:
                         try:
                             val = float(row[crown_size_col])
                             if val > 0:
                                 r_m = val / 2.0
+                                has_explicit_crown = True
                         except (ValueError, TypeError):
                             pass
                     elif crown_area_col and row.get(crown_area_col) is not None:
@@ -338,13 +340,14 @@ def import_vector_to_tiff(
                             val = float(row[crown_area_col])
                             if val > 0:
                                 r_m = math.sqrt(val / math.pi)
+                                has_explicit_crown = True
                         except (ValueError, TypeError):
                             pass
 
-                    w_geo = r_m * 2.0
-                    h_geo = r_m * 2.0
-                    area_real = math.pi * r_m * r_m
-                    area_est = w_geo * h_geo
+                    w_geo = (r_m * 2.0) if has_explicit_crown else None
+                    h_geo = (r_m * 2.0) if has_explicit_crown else None
+                    area_real = (math.pi * r_m * r_m) if has_explicit_crown else None
+                    area_est = (w_geo * h_geo) if (has_explicit_crown and w_geo is not None and h_geo is not None) else None
 
                     if is_projected:
                         box_geo = [pt.x - r_m, pt.y - r_m, pt.x + r_m, pt.y + r_m]
@@ -364,7 +367,8 @@ def import_vector_to_tiff(
                     # 线或其他几何类型跳过
                     continue
 
-                total_crown_area += area_real
+                if area_real is not None:
+                    total_crown_area += area_real
 
                 # 像素反算
                 pts = [
@@ -396,11 +400,11 @@ def import_vector_to_tiff(
                     json.dumps(box_geo),
                     round(w_px, 2),
                     round(h_px, 2),
-                    round(w_geo, 3),
-                    round(h_geo, 3),
+                    round(w_geo, 3) if w_geo is not None else None,
+                    round(h_geo, 3) if h_geo is not None else None,
                     round(w_px * h_px, 2),
-                    round(area_est, 3),
-                    round(area_real, 3),
+                    round(area_est, 3) if area_est is not None else None,
+                    round(area_real, 3) if area_real is not None else None,
                     height,
                     "external" if height is not None else None,
                     "external_vector",
@@ -533,6 +537,13 @@ def parse_vector_to_wgs84_geojson(
 
         geojson_str = df.to_json()
         geojson_dict = json.loads(geojson_str)
+        if isinstance(geojson_dict, dict) and isinstance(geojson_dict.get("features"), list):
+            for idx, feat in enumerate(geojson_dict["features"]):
+                if isinstance(feat, dict):
+                    feat["id"] = idx
+                    props = feat.setdefault("properties", {})
+                    if isinstance(props, dict):
+                        props["_fid"] = idx
 
         layer_name = layer or (layer_names[0] if layer_names else p.stem)
 

@@ -311,6 +311,47 @@ export interface AssetCogConvertResult {
   converted: boolean;
 }
 
+export interface AssetDiskUsageResult {
+  path: string;
+  total_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  total_gb: number;
+  used_gb: number;
+  free_gb: number;
+  usage_percent: number;
+}
+
+export type AssetTaskType = "convert_cog" | "build_ovr" | "move_file";
+export type AssetTaskStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
+
+export interface AssetTaskCreateRequest {
+  task_type: AssetTaskType;
+  phase_id: string;
+  tiff_id: string;
+  source_path: string;
+  target_mode?: "local" | "inplace";
+  custom_target_dir?: string;
+  target_dir?: string;
+}
+
+export interface AssetTaskStateResult {
+  task_id: string;
+  task_type: AssetTaskType;
+  phase_id: string;
+  tiff_id: string;
+  source_path: string;
+  target_path?: string | null;
+  status: AssetTaskStatus;
+  progress: number;
+  elapsed_seconds: number;
+  eta_seconds: number;
+  detail: string;
+  error?: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface TilePreheatRequest {
   bounds: [[number, number], [number, number]];
   zoom: number;
@@ -842,6 +883,7 @@ export interface CustomVectorLayerItem {
   layer_id: string;
   name: string;
   category: string;
+  tract_id?: string | null;
   feature_count: number;
   geometry_types: string[];
   bbox?: [number, number, number, number] | null;

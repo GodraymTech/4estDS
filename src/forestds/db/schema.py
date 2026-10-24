@@ -24,6 +24,7 @@ DDL: tuple[str, ...] = (
         layer_id        TEXT PRIMARY KEY,
         name            TEXT NOT NULL,
         category        TEXT NOT NULL DEFAULT 'default',
+        tract_id        TEXT,
         feature_count   INTEGER NOT NULL DEFAULT 0,
         geometry_types  TEXT NOT NULL DEFAULT '[]',
         bbox_json       TEXT,
@@ -360,6 +361,14 @@ def _backfill_missing_observation_geo_metrics(conn: sqlite3.Connection) -> None:
         pass
 
 
+def _migrate_custom_vector_layers(conn: sqlite3.Connection) -> None:
+    if not _table_exists(conn, "custom_vector_layers"):
+        return
+    cols = _table_columns(conn, "custom_vector_layers")
+    if "tract_id" not in cols:
+        conn.execute("ALTER TABLE custom_vector_layers ADD COLUMN tract_id TEXT")
+
+
 def init_db(url: str | None = None) -> Path:
     """创建新数据库表；自动升级旧 schema。"""
     db_path = resolve_db_path(url)
@@ -369,6 +378,7 @@ def init_db(url: str | None = None) -> Path:
         _assert_new_schema(conn)
         for stmt in DDL:
             conn.execute(stmt)
+        _migrate_custom_vector_layers(conn)
         _backfill_missing_observation_geo_metrics(conn)
         conn.commit()
     finally:

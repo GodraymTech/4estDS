@@ -4,6 +4,7 @@ import {
     Button,
     Checkbox,
     Empty,
+    Modal,
     Popover,
     Select,
     Space,
@@ -19,7 +20,6 @@ import {
     EditOutlined,
     EyeInvisibleOutlined,
     EyeOutlined,
-    CloseOutlined,
     LineChartOutlined,
     MenuFoldOutlined,
     MenuUnfoldOutlined,
@@ -36,6 +36,7 @@ import { TemporaryLayersPanel, LayersIcon } from "../features/map-layers/Tempora
 import { useTempLayersStore } from "../features/map-layers/tempLayersStore";
 import { buildMapLibreColorExpression } from "../features/map-layers/symbologyHelper";
 import { AttributeTableDrawer } from "../features/map-layers/AttributeTableDrawer";
+import { SelectedFeaturePopup } from "../features/map-layers/SelectedFeaturePopup";
 import { VectorLayerEditorBar } from "../features/map-layers/VectorLayerEditorBar";
 import { VectorLayerEditorAdapter, type VectorEditorMode } from "../features/map-layers/VectorLayerEditorAdapter";
 import turfBbox from "@turf/bbox";
@@ -202,6 +203,9 @@ export function MapWorkspacePage() {
         editingLayerId,
         setEditingLayerId,
         updateLayerGeojson,
+        updateFeatureProperties,
+        renameLayer,
+        reorderLayers,
         removeLayer,
         clearAllLayers,
         setSelectedFeature: setSelectedTempFeature,
@@ -211,23 +215,84 @@ export function MapWorkspacePage() {
     const editingLayer = tempLayers.find((l) => l.id === editingLayerId) || null;
 
     const [editorMode, setEditorMode] = useState<VectorEditorMode>("select");
+    const [editorSelectedFeature, setEditorSelectedFeature] = useState<any | null>(null);
+    const [editorMultiSelectedIds, setEditorMultiSelectedIds] = useState<(string | number)[]>([]);
+    const editSessionSnapshotRef = useRef<any | null>(null);
+    const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
+    const [tableSelectedFeatureIndexes, setTableSelectedFeatureIndexes] = useState<number[]>([]);
     const editorAdapterRef = useRef<VectorLayerEditorAdapter | null>(null);
+
+    const {
+        addFeatureToLayer,
+        updateFeatureGeometry,
+        deleteFeatureFromLayer,
+    } = useTempLayersStore();
 
     useEffect(() => {
         if (!map || !ready) return;
         const nativeMap = map.getNativeMap?.();
         if (!nativeMap) return;
 
-        if (editingLayerId && editingLayer) {
+        if (editingLayerId) {
             editorAdapterRef.current?.stop();
+            const currentLayer = tempLayers.find((l) => l.id === editingLayerId);
+            if (currentLayer?.geojson) {
+                editSessionSnapshotRef.current = JSON.parse(JSON.stringify(currentLayer.geojson));
+            }
+            setHasUnsavedEdits(false);
+            setEditorMultiSelectedIds([]);
             try {
-                const adapter = new VectorLayerEditorAdapter(nativeMap, editingLayer.geojson);
+                const adapter = new VectorLayerEditorAdapter(nativeMap, {
+                    onFeatureCreated: (feat) => {
+                        const currentLId = useTempLayersStore.getState().editingLayerId;
+                        if (!currentLId) return;
+                        addFeatureToLayer(currentLId, feat);
+                        setHasUnsavedEdits(true);
+                        message.success("已绘制新要素");
+                    },
+                    onFeatureUpdated: (feat) => {
+                        const currentLId = useTempLayersStore.getState().editingLayerId;
+                        if (!currentLId) return;
+                        updateFeatureGeometry(currentLId, feat.id, feat.geometry);
+                        setHasUnsavedEdits(true);
+                    },
+                    onFeatureDeleted: (featId) => {
+                        const currentLId = useTempLayersStore.getState().editingLayerId;
+                        if (!currentLId) return;
+                        deleteFeatureFromLayer(currentLId, featId);
+                        setEditorSelectedFeature(null);
+                        setHasUnsavedEdits(true);
+                        message.info("已删除要素");
+                    },
+                    onSelectionChange: (_activeId, feat) => {
+                        setEditorSelectedFeature(feat || null);
+                    },
+                    onFeatureDoubleClicked: (feat) => {
+                        const currentLayer = tempLayers.find((l) => l.id === useTempLayersStore.getState().editingLayerId);
+                        if (!feat || !currentLayer) return;
+                        const rawFid = feat.properties?._fid ?? feat.id;
+                        const fidNum = rawFid !== undefined && !isNaN(Number(rawFid)) ? Number(rawFid) : undefined;
+                        setSelectedTempFeature({
+                            layerId: currentLayer.id,
+                            layerName: currentLayer.name,
+                            color: currentLayer.color || "#38bdf8",
+                            featureIndex: fidNum,
+                            featureId: feat.id,
+                            geometry: feat.geometry,
+                            properties: feat.properties || {},
+                        });
+                    },
+                });
                 editorAdapterRef.current = adapter;
                 setEditorMode("select");
             } catch (e) {
                 console.warn("启动矢量编辑态异常:", e);
             }
         } else {
+            setEditorSelectedFeature(null);
+            setEditorMultiSelectedIds([]);
+            setHasUnsavedEdits(false);
+            editSessionSnapshotRef.current = null;
             if (editorAdapterRef.current) {
                 editorAdapterRef.current.stop();
                 editorAdapterRef.current = null;
@@ -242,18 +307,181 @@ export function MapWorkspacePage() {
         };
     }, [editingLayerId, map, ready]);
 
+    const handleOpenEditorProperties = () => {
+        if (!editorSelectedFeature || !editingLayer) return;
+        const rawFid = editorSelectedFeature.properties?._fid ?? editorSelectedFeature.id;
+        const fidNum = rawFid !== undefined && !isNaN(Number(rawFid)) ? Number(rawFid) : undefined;
+        setSelectedTempFeature({
+            layerId: editingLayer.id,
+            layerName: editingLayer.name,
+            color: editingLayer.color || "#38bdf8",
+            featureIndex: fidNum,
+            featureId: editorSelectedFeature.id,
+            geometry: editorSelectedFeature.geometry,
+            properties: editorSelectedFeature.properties || {},
+        });
+    };
+
+    const handleDeleteEditorFeature = () => {
+        if (!editingLayerId) return;
+        if (editorMultiSelectedIds.length > 0) {
+            const count = editorMultiSelectedIds.length;
+            editorMultiSelectedIds.forEach((fid) => {
+                deleteFeatureFromLayer(editingLayerId, fid);
+            });
+            setEditorMultiSelectedIds([]);
+            setEditorSelectedFeature(null);
+            setHasUnsavedEdits(true);
+            message.info(`已批量删除 ${count} 个要素`);
+            return;
+        }
+        if (editorSelectedFeature) {
+            editorAdapterRef.current?.deleteActiveFeature();
+            setHasUnsavedEdits(true);
+        }
+    };
+
+    const handleResetEditedLayer = () => {
+        if (!editingLayerId || !editSessionSnapshotRef.current) return;
+        const currentLId = editingLayerId;
+        updateLayerGeojson(currentLId, JSON.parse(JSON.stringify(editSessionSnapshotRef.current)));
+        editorAdapterRef.current?.clear();
+        setEditorSelectedFeature(null);
+        setEditorMultiSelectedIds([]);
+        setHasUnsavedEdits(false);
+        message.info("已重置为进入编辑时的初始快照");
+    };
+
+    const handleClearEditedLayer = () => {
+        if (!editingLayerId) return;
+        updateLayerGeojson(editingLayerId, { type: "FeatureCollection", features: [] });
+        editorAdapterRef.current?.clear();
+        setEditorSelectedFeature(null);
+        setEditorMultiSelectedIds([]);
+        setHasUnsavedEdits(true);
+        message.info("已清空图层全部要素");
+    };
+
     const handleSaveEditedLayer = () => {
-        if (!editorAdapterRef.current || !editingLayerId) return;
-        try {
-            const snapshot = editorAdapterRef.current.getSnapshot();
-            updateLayerGeojson(editingLayerId, snapshot);
-            message.success(`已保存图层 [${editingLayer?.name}] 的要素修改`);
-        } catch (e: any) {
-            message.error(e.message || "保存修改失败");
-        } finally {
+        if (!editingLayerId) return;
+        const currentLId = editingLayerId;
+        const targetLayer = tempLayers.find((l) => l.id === currentLId);
+        editorAdapterRef.current?.clear();
+        setEditorSelectedFeature(null);
+        setEditorMultiSelectedIds([]);
+        if (targetLayer?.geojson) {
+            editSessionSnapshotRef.current = JSON.parse(JSON.stringify(targetLayer.geojson));
+        }
+        setHasUnsavedEdits(false);
+        message.success(`已保存图层 [${targetLayer?.name || ""}] 的修改`);
+        setEditingLayerId(null);
+    };
+
+    const handleCancelEditedLayer = () => {
+        if (!editingLayerId) return;
+        if (hasUnsavedEdits && editSessionSnapshotRef.current) {
+            Modal.confirm({
+                title: "未保存修改",
+                content: "当前图层存在未保存的修改，确定放弃并退出吗？",
+                okText: "放弃并退出",
+                okButtonProps: { danger: true },
+                cancelText: "继续编辑",
+                onOk: () => {
+                    const currentLId = editingLayerId;
+                    if (editSessionSnapshotRef.current) {
+                        updateLayerGeojson(currentLId, JSON.parse(JSON.stringify(editSessionSnapshotRef.current)));
+                    }
+                    editorAdapterRef.current?.clear();
+                    setEditorSelectedFeature(null);
+                    setEditorMultiSelectedIds([]);
+                    setHasUnsavedEdits(false);
+                    setEditingLayerId(null);
+                },
+            });
+        } else {
+            editorAdapterRef.current?.clear();
+            setEditorSelectedFeature(null);
+            setEditorMultiSelectedIds([]);
             setEditingLayerId(null);
         }
     };
+
+    // 矢量编辑全局键盘快捷键监听
+    useEffect(() => {
+        if (!editingLayerId) return;
+
+        const handleKeyDown = (e: KeyboardEvent) => {
+            const target = e.target as HTMLElement | null;
+            if (
+                target &&
+                (target.tagName === "INPUT" ||
+                    target.tagName === "TEXTAREA" ||
+                    target.isContentEditable)
+            ) {
+                return;
+            }
+
+            const isCtrl = e.ctrlKey || e.metaKey;
+
+            if (e.key === "Escape") {
+                e.preventDefault();
+                handleCancelEditedLayer();
+                return;
+            }
+
+            if (isCtrl && (e.key === "s" || e.key === "S")) {
+                e.preventDefault();
+                handleSaveEditedLayer();
+                return;
+            }
+
+            if (isCtrl && (e.key === "z" || e.key === "Z") && !e.shiftKey) {
+                e.preventDefault();
+                editorAdapterRef.current?.undo();
+                return;
+            }
+
+            if (isCtrl && (e.key === "y" || e.key === "Y" || (e.shiftKey && (e.key === "z" || e.key === "Z")))) {
+                e.preventDefault();
+                editorAdapterRef.current?.redo();
+                return;
+            }
+
+            if (!isCtrl && !e.altKey) {
+                if (e.key === "v" || e.key === "V") {
+                    setEditorMode("select");
+                    editorAdapterRef.current?.setMode("select");
+                } else if (e.key === "p" || e.key === "P") {
+                    setEditorMode("polygon");
+                    editorAdapterRef.current?.setMode("polygon");
+                } else if (e.key === "r" || e.key === "R") {
+                    setEditorMode("rectangle");
+                    editorAdapterRef.current?.setMode("rectangle");
+                } else if (e.key === "l" || e.key === "L") {
+                    setEditorMode("linestring");
+                    editorAdapterRef.current?.setMode("linestring");
+                } else if (e.key === ".") {
+                    setEditorMode("point");
+                    editorAdapterRef.current?.setMode("point");
+                } else if (e.key === "Delete" || e.key === "Backspace") {
+                    handleDeleteEditorFeature();
+                } else if (e.key === "i" || e.key === "I") {
+                    handleOpenEditorProperties();
+                }
+            }
+        };
+
+        window.addEventListener("keydown", handleKeyDown);
+        return () => {
+            window.removeEventListener("keydown", handleKeyDown);
+        };
+    }, [
+        editingLayerId,
+        editorMode,
+        editorSelectedFeature,
+        editorMultiSelectedIds,
+        hasUnsavedEdits,
+    ]);
 
     const handleZoomToTableFeature = (feat: any) => {
         if (!map || !feat) return;
@@ -1005,40 +1233,88 @@ export function MapWorkspacePage() {
             const lineId = `${layer.id}_line`;
             const circleId = `${layer.id}_circle`;
 
+            // 原生矢量图层始终保持常显渲染，支持在编辑模式下作为参考与交互基底
             if (layer.visible) {
-                currentIds.push(fillId, lineId, circleId);
+                const isCurrentEditingLayer = editingLayerId === layer.id;
+                const activeEditFid =
+                    editorSelectedFeature?.properties?._fid ??
+                    editorSelectedFeature?.id ??
+                    editorAdapterRef.current?.activeFeatureId;
+
+                const rawFeatures = Array.isArray(layer.geojson?.features)
+                    ? layer.geojson.features
+                    : layer.geojson?.type === "Feature"
+                    ? [layer.geojson]
+                    : [];
+
+                // 如果处于编辑模式且有要素被加载进交互器，底图临时剔除该要素，防止调点/平移时出现“分身复制”
+                const effectiveFeatures =
+                    isCurrentEditingLayer && activeEditFid != null
+                        ? rawFeatures.filter((f: any) => {
+                              const fid = f.properties?._fid ?? f.id;
+                              return String(fid) !== String(activeEditFid);
+                          })
+                        : rawFeatures;
+
+                const effectiveGeoJson = {
+                    type: "FeatureCollection",
+                    features: effectiveFeatures,
+                };
+
+                const geomTypes = layer.geometryTypes || [];
+                const hasPoint = rawFeatures.some((f: any) => f?.geometry?.type?.includes("Point")) || geomTypes.some((t) => t.includes("Point"));
+                const hasLine = rawFeatures.some((f: any) => f?.geometry?.type?.includes("Line")) || geomTypes.some((t) => t.includes("Line"));
+                const hasPolygon = rawFeatures.some((f: any) => f?.geometry?.type?.includes("Polygon")) || geomTypes.some((t) => t.includes("Polygon")) || (!hasPoint && !hasLine);
 
                 const colorExpr = buildMapLibreColorExpression(layer.symbology, layer.color);
-                const fillOpacity = layer.symbology?.opacity ?? 0.35;
+                const fillOpacity = layer.symbology?.opacity ?? 0.16;
                 const lineWidth = layer.symbology?.lineWidth ?? 2;
 
-                map.setGeoJsonLayer({
-                    id: fillId,
-                    sourceId: layer.id,
-                    kind: "polygon",
-                    data: layer.geojson,
-                    color: colorExpr,
-                    opacity: fillOpacity,
-                });
+                if (hasPolygon) {
+                    currentIds.push(fillId, lineId);
+                    map.setGeoJsonLayer({
+                        id: fillId,
+                        sourceId: layer.id,
+                        kind: "polygon",
+                        data: effectiveGeoJson,
+                        color: colorExpr,
+                        opacity: fillOpacity,
+                    });
+                    map.setGeoJsonLayer({
+                        id: lineId,
+                        sourceId: layer.id,
+                        kind: "line",
+                        data: effectiveGeoJson,
+                        color: colorExpr,
+                        lineWidth: lineWidth,
+                        opacity: 0.9,
+                    });
+                } else if (hasLine) {
+                    currentIds.push(lineId);
+                    map.setGeoJsonLayer({
+                        id: lineId,
+                        sourceId: layer.id,
+                        kind: "line",
+                        data: effectiveGeoJson,
+                        color: colorExpr,
+                        lineWidth: lineWidth,
+                        opacity: 0.9,
+                    });
+                }
 
-                map.setGeoJsonLayer({
-                    id: lineId,
-                    sourceId: layer.id,
-                    kind: "line",
-                    data: layer.geojson,
-                    color: colorExpr,
-                    lineWidth: lineWidth,
-                    opacity: 0.9,
-                });
-
-                map.setGeoJsonLayer({
-                    id: circleId,
-                    sourceId: layer.id,
-                    kind: "point",
-                    data: layer.geojson,
-                    color: colorExpr,
-                    opacity: 0.85,
-                });
+                if (hasPoint) {
+                    currentIds.push(circleId);
+                    map.setGeoJsonLayer({
+                        id: circleId,
+                        sourceId: layer.id,
+                        kind: "point",
+                        data: effectiveGeoJson,
+                        color: colorExpr,
+                        opacity: 0.9,
+                    });
+                } else {
+                    map.removeLayer(circleId);
+                }
             } else {
                 map.removeLayer(fillId);
                 map.removeLayer(lineId);
@@ -1052,7 +1328,7 @@ export function MapWorkspacePage() {
         });
 
         activeTempLayerIds.current = currentIds;
-    }, [map, ready, tempLayers]);
+    }, [map, ready, tempLayers, editingLayerId, editorSelectedFeature]);
 
     useEffect(() => {
         return () => {
@@ -1063,6 +1339,201 @@ export function MapWorkspacePage() {
         };
     }, [map]);
 
+    // 选中要素高亮线（非编辑模式下展示醒目细轮廓线，彻底移除粗大顶点圆手柄）
+    useEffect(() => {
+        if (!map || !ready) return;
+        const outlineId = "temp_selected_outline";
+        const nodesId = "temp_selected_nodes";
+        map.removeLayer(nodesId);
+
+        if (!selectedTempFeature || !selectedTempFeature.geometry || editingLayerId) {
+            map.removeLayer(outlineId);
+            return;
+        }
+
+        const geom = selectedTempFeature.geometry;
+        const isPoint = geom.type === "Point" || geom.type === "MultiPoint";
+
+        if (!isPoint) {
+            map.setGeoJsonLayer({
+                id: outlineId,
+                sourceId: outlineId,
+                kind: "line",
+                data: {
+                    type: "FeatureCollection",
+                    features: [{ type: "Feature", geometry: geom, properties: {} }],
+                },
+                color: "#38bdf8",
+                lineWidth: 2.5,
+                opacity: 0.95,
+            });
+        } else {
+            map.setGeoJsonLayer({
+                id: outlineId,
+                sourceId: outlineId,
+                kind: "point",
+                data: {
+                    type: "FeatureCollection",
+                    features: [{ type: "Feature", geometry: geom, properties: {} }],
+                },
+                color: "#38bdf8",
+                opacity: 0.95,
+            });
+        }
+
+        return () => {
+            map.removeLayer(outlineId);
+            map.removeLayer(nodesId);
+        };
+    }, [map, ready, selectedTempFeature, editingLayerId]);
+
+    // 编辑态地图 Ctrl 多选要素高亮
+    useEffect(() => {
+        if (!map || !ready) return;
+        const lineId = "temp_editor_multi_line";
+        const fillId = "temp_editor_multi_fill";
+
+        if (!editingLayer || editorMultiSelectedIds.length === 0 || !editingLayer.geojson) {
+            map.removeLayer(lineId);
+            map.removeLayer(fillId);
+            return;
+        }
+
+        const rawList = Array.isArray(editingLayer.geojson.features)
+            ? editingLayer.geojson.features
+            : editingLayer.geojson.type === "Feature"
+            ? [editingLayer.geojson]
+            : [];
+
+        const selectedFeatures = rawList.filter((f: any, idx: number) => {
+            const fid = f.properties?._fid ?? f.id ?? idx;
+            return editorMultiSelectedIds.some((id) => String(id) === String(fid));
+        });
+
+        if (selectedFeatures.length === 0) {
+            map.removeLayer(lineId);
+            map.removeLayer(fillId);
+            return;
+        }
+
+        const collection = {
+            type: "FeatureCollection",
+            features: selectedFeatures,
+        };
+
+        map.setGeoJsonLayer({
+            id: lineId,
+            sourceId: lineId,
+            kind: "line",
+            data: collection,
+            color: "#38bdf8",
+            lineWidth: 3,
+            opacity: 0.95,
+        });
+
+        map.setGeoJsonLayer({
+            id: fillId,
+            sourceId: fillId,
+            kind: "polygon",
+            data: collection,
+            color: "#38bdf8",
+            opacity: 0.2,
+        });
+
+        return () => {
+            map.removeLayer(lineId);
+            map.removeLayer(fillId);
+        };
+    }, [map, ready, editingLayer, editorMultiSelectedIds]);
+
+    // 属性表多选行与图层要素高亮联动
+    useEffect(() => {
+        if (!map || !ready) return;
+        const fillId = "temp_multi_highlight_fill";
+        const lineId = "temp_multi_highlight_line";
+        const pointId = "temp_multi_highlight_point";
+
+        if (!activeTableLayer || tableSelectedFeatureIndexes.length === 0 || !activeTableLayer.geojson) {
+            map.removeLayer(fillId);
+            map.removeLayer(lineId);
+            map.removeLayer(pointId);
+            return;
+        }
+
+        const rawList = Array.isArray(activeTableLayer.geojson.features)
+            ? activeTableLayer.geojson.features
+            : activeTableLayer.geojson.type === "Feature"
+            ? [activeTableLayer.geojson]
+            : [];
+
+        const selectedFeatures = tableSelectedFeatureIndexes
+            .map((idx) => rawList[idx])
+            .filter(Boolean);
+
+        if (selectedFeatures.length === 0) {
+            map.removeLayer(fillId);
+            map.removeLayer(lineId);
+            map.removeLayer(pointId);
+            return;
+        }
+
+        const collection = {
+            type: "FeatureCollection",
+            features: selectedFeatures,
+        };
+
+        const hasPoly = selectedFeatures.some((f) => f.geometry?.type?.includes("Polygon"));
+        const hasLine = selectedFeatures.some((f) => f.geometry?.type?.includes("Line"));
+        const hasPoint = selectedFeatures.some((f) => f.geometry?.type?.includes("Point"));
+
+        if (hasPoly) {
+            map.setGeoJsonLayer({
+                id: fillId,
+                sourceId: fillId,
+                kind: "polygon",
+                data: collection,
+                color: "#38bdf8",
+                opacity: 0.45,
+            });
+            map.setGeoJsonLayer({
+                id: lineId,
+                sourceId: lineId,
+                kind: "line",
+                data: collection,
+                color: "#f59e0b",
+                lineWidth: 3.5,
+                opacity: 1,
+            });
+        } else {
+            map.removeLayer(fillId);
+        }
+
+        if (hasLine && !hasPoly) {
+            map.setGeoJsonLayer({
+                id: lineId,
+                sourceId: lineId,
+                kind: "line",
+                data: collection,
+                color: "#f59e0b",
+                lineWidth: 3.5,
+                opacity: 1,
+            });
+        }
+
+        if (hasPoint) {
+            map.setGeoJsonLayer({
+                id: pointId,
+                sourceId: pointId,
+                kind: "point",
+                data: collection,
+                color: "#f59e0b",
+                opacity: 1,
+            });
+        } else {
+            map.removeLayer(pointId);
+        }
+    }, [map, ready, activeTableLayer, tableSelectedFeatureIndexes]);
+
     useEffect(() => {
         if (!map || !ready) return;
         const nativeMap = (map as any)?.getNativeMap?.();
@@ -1070,25 +1541,154 @@ export function MapWorkspacePage() {
 
         const handleClick = (e: any) => {
             if (measureMode !== "idle") return;
-            if (activeTempLayerIds.current.length === 0) return;
 
-            const features = nativeMap.queryRenderedFeatures(e.point, {
+            // 5px 缓冲容差 BBox，极大改善线和点的点选准确度
+            const tolerance = 5;
+            const bbox: [maplibregl.PointLike, maplibregl.PointLike] = [
+                [Math.max(0, e.point.x - tolerance), Math.max(0, e.point.y - tolerance)],
+                [e.point.x + tolerance, e.point.y + tolerance],
+            ];
+
+            // 1. 如果处于编辑模式，检查是否点中了 TerraDraw 调点器自身的交互层（如顶点、中点手柄或选中要素）
+            if (editingLayerId && editorMode === "select" && editorAdapterRef.current) {
+                const mapLayers = nativeMap.getStyle()?.layers || [];
+                const tdLayers = mapLayers
+                    .map((l: any) => l.id)
+                    .filter((id: string) => id.startsWith("td-") || id.startsWith("_td-") || id.includes("terra-draw"));
+                if (tdLayers.length > 0) {
+                    const tdFeatures = nativeMap.queryRenderedFeatures(bbox, { layers: tdLayers });
+                    if (tdFeatures && tdFeatures.length > 0) {
+                        // 点中了 TerraDraw 内部调点手柄或正在编辑的要素，完全交由 TerraDraw 处理，绝对不触发重新加载或清空
+                        return;
+                    }
+                }
+            }
+
+            if (activeTempLayerIds.current.length === 0) {
+                if (editingLayerId && editorMode === "select" && editorAdapterRef.current) {
+                    editorAdapterRef.current.clear();
+                    setEditorMultiSelectedIds([]);
+                }
+                setSelectedTempFeature(null);
+                return;
+            }
+
+            const features = nativeMap.queryRenderedFeatures(bbox, {
                 layers: activeTempLayerIds.current,
             });
 
             if (features && features.length > 0) {
-                const feat = features[0];
-                const layerId = feat.layer?.id || "";
-                const foundLayer = tempLayers.find((l) => layerId.startsWith(l.id));
-                setSelectedTempFeature({
-                    layerName: foundLayer?.name || "临时图层要素",
-                    color: foundLayer?.color || "#38bdf8",
-                    properties: (feat.properties as Record<string, any>) || {},
-                    lngLat: [e.lngLat.lng, e.lngLat.lat],
-                    x: e.point.x,
-                    y: e.point.y,
-                });
+                // 优先挑选带有 _fid 或有效 id 的要素
+                const feat = features.find((f: any) => f.properties?._fid !== undefined || f.id !== undefined) || features[0];
+                const layerIdPrefix = feat.layer?.id || "";
+                const foundLayer = tempLayers.find((l) => layerIdPrefix.startsWith(l.id));
+
+                let featIndex: number | undefined = undefined;
+                let featGeom = feat.geometry;
+                let featProps = (feat.properties as Record<string, any>) || {};
+                let matchedRawFeature: any = null;
+
+                if (foundLayer?.geojson) {
+                    const rawList = Array.isArray(foundLayer.geojson.features)
+                        ? foundLayer.geojson.features
+                        : foundLayer.geojson.type === "Feature"
+                        ? [foundLayer.geojson]
+                        : [];
+
+                    const targetFid = feat.properties?._fid ?? feat.id;
+
+                    if (targetFid !== undefined && targetFid !== null && targetFid !== "") {
+                        const matchIdx = rawList.findIndex((rf: any, idx: number) => {
+                            if (rf.properties?._fid !== undefined && String(rf.properties._fid) === String(targetFid)) return true;
+                            if (rf.id !== undefined && String(rf.id) === String(targetFid)) return true;
+                            if (idx === Number(targetFid)) return true;
+                            return false;
+                        });
+                        if (matchIdx !== -1) {
+                            featIndex = matchIdx;
+                            matchedRawFeature = rawList[matchIdx];
+                            featGeom = matchedRawFeature.geometry || featGeom;
+                            featProps = matchedRawFeature.properties || featProps;
+                        }
+                    }
+
+                    if (featIndex === undefined && rawList.length > 0) {
+                        const candidateIdx = rawList.findIndex((rf: any) => {
+                            if (!rf.properties || !feat.properties) return false;
+                            const rfKeys = Object.keys(rf.properties).filter((k) => k !== "_fid");
+                            const featKeys = Object.keys(feat.properties).filter((k) => k !== "_fid");
+                            if (rfKeys.length === 0 || featKeys.length === 0) return false;
+                            return featKeys.length === rfKeys.length && featKeys.every((k) => rf.properties[k] === feat.properties[k]);
+                        });
+                        if (candidateIdx !== -1) {
+                            const occurrences = rawList.filter((rf: any) => {
+                                const kList = Object.keys(rf.properties || {}).filter((k) => k !== "_fid");
+                                return kList.length === Object.keys(feat.properties).filter((k) => k !== "_fid").length &&
+                                       kList.every((k) => rf.properties[k] === feat.properties[k]);
+                            }).length;
+                            if (occurrences === 1) {
+                                featIndex = candidateIdx;
+                                matchedRawFeature = rawList[candidateIdx];
+                                featGeom = matchedRawFeature.geometry || featGeom;
+                                featProps = matchedRawFeature.properties || featProps;
+                            }
+                        }
+                    }
+                }
+
+                // 如果处于编辑模式且处于 select 模式
+                if (editingLayerId && foundLayer?.id === editingLayerId && editorMode === "select" && editorAdapterRef.current) {
+                    const targetFeatureId = matchedRawFeature?.properties?._fid ?? matchedRawFeature?.id ?? featIndex ?? feat.id ?? 0;
+                    const isCtrl = Boolean(e.originalEvent?.ctrlKey || e.originalEvent?.metaKey);
+
+                    if (isCtrl) {
+                        // 按住 Ctrl: 多选模式，清除单选顶点手柄并切换多选集合
+                        editorAdapterRef.current.clear();
+                        setEditorSelectedFeature(null);
+                        setEditorMultiSelectedIds((prev) => {
+                            const exists = prev.some((id) => String(id) === String(targetFeatureId));
+                            if (exists) {
+                                return prev.filter((id) => String(id) !== String(targetFeatureId));
+                            } else {
+                                return [...prev, targetFeatureId];
+                            }
+                        });
+                        return;
+                    }
+
+                    // 普通单选：清空多选状态，激活调点与平移手柄
+                    setEditorMultiSelectedIds([]);
+                    const featureToEdit = {
+                        ...(matchedRawFeature || {
+                            type: "Feature",
+                            geometry: featGeom,
+                            properties: featProps,
+                        }),
+                        id: targetFeatureId,
+                    };
+                    editorAdapterRef.current.loadFeatureForEditing(featureToEdit);
+                    return;
+                }
+
+                if (!editingLayerId) {
+                    setSelectedTempFeature({
+                        layerId: foundLayer?.id,
+                        layerName: foundLayer?.name || "临时图层要素",
+                        color: foundLayer?.color || "#38bdf8",
+                        featureIndex: featIndex,
+                        featureId: feat.id,
+                        geometry: featGeom,
+                        properties: featProps,
+                        lngLat: [e.lngLat.lng, e.lngLat.lat],
+                        x: e.point.x,
+                        y: e.point.y,
+                    });
+                }
             } else {
+                if (editingLayerId && editorMode === "select" && editorAdapterRef.current) {
+                    editorAdapterRef.current.clear();
+                    setEditorMultiSelectedIds([]);
+                }
                 setSelectedTempFeature(null);
             }
         };
@@ -1097,7 +1697,7 @@ export function MapWorkspacePage() {
         return () => {
             nativeMap.off("click", handleClick);
         };
-    }, [map, ready, measureMode, tempLayers]);
+    }, [map, ready, measureMode, tempLayers, editingLayerId, editorMode, editorMultiSelectedIds]);
 
     function selectGroup(group: TractGroup) {
         const id = tractRequestId(group.latest);
@@ -1343,6 +1943,8 @@ export function MapWorkspacePage() {
                     onToggleVisibility={toggleLayerVisibility}
                     onChangeColor={changeLayerColor}
                     onUpdateSymbology={updateLayerSymbology}
+                    onRenameLayer={renameLayer}
+                    onReorderLayers={reorderLayers}
                     onOpenAttributeTable={(id) => setActiveTableLayerId(id)}
                     onToggleEdit={(id) => setEditingLayerId(editingLayerId === id ? null : id)}
                     editingLayerId={editingLayerId}
@@ -1376,69 +1978,55 @@ export function MapWorkspacePage() {
             )}
 
             {!chromeHidden && selectedTempFeature && (
-                <div
-                    style={{
-                        position: "absolute",
-                        left: Math.min(Math.max(16, selectedTempFeature.x - 120), window.innerWidth - 300),
-                        top: Math.min(Math.max(70, selectedTempFeature.y - 140), window.innerHeight - 260),
-                        zIndex: 10,
-                        width: 260,
-                        maxHeight: 220,
-                        background: "var(--glass-bg, rgba(15, 23, 42, 0.88))",
-                        backdropFilter: "blur(16px)",
-                        WebkitBackdropFilter: "blur(16px)",
-                        borderRadius: 10,
-                        border: `1px solid ${selectedTempFeature.color}88`,
-                        boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
-                        padding: "8px 10px",
-                        color: "var(--glass-text, #f8fafc)",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 6,
+                <SelectedFeaturePopup
+                    feature={selectedTempFeature}
+                    map={map}
+                    onClose={() => setSelectedTempFeature(null)}
+                    onEnterEdit={(layerId) => {
+                        setSelectedTempFeature(null);
+                        setEditingLayerId(layerId);
+                        message.info(`已进入图层 [${selectedTempFeature.layerName}] 编辑模式`);
                     }}
-                >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid rgba(255,255,255,0.1)", paddingBottom: 4 }}>
-                        <Space size={6} style={{ overflow: "hidden", minWidth: 0 }}>
-                            <span style={{ width: 8, height: 8, borderRadius: "50%", backgroundColor: selectedTempFeature.color, display: "inline-block", flexShrink: 0 }} />
-                            <span style={{ fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                {selectedTempFeature.layerName}
-                            </span>
-                        </Space>
-                        <Button
-                            type="text"
-                            size="small"
-                            icon={<CloseOutlined />}
-                            style={{ width: 20, height: 20, padding: 0, color: "var(--glass-muted, #94a3b8)" }}
-                            onClick={() => setSelectedTempFeature(null)}
-                        />
-                    </div>
-                    <div style={{ flex: 1, overflowY: "auto", fontSize: 11, display: "flex", flexDirection: "column", gap: 3 }}>
-                        {Object.keys(selectedTempFeature.properties).length === 0 ? (
-                            <span style={{ color: "var(--glass-muted, #94a3b8)" }}>该要素无扩展属性</span>
-                        ) : (
-                            Object.entries(selectedTempFeature.properties).map(([k, v]) => (
-                                <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                                    <span style={{ color: "var(--glass-muted, #94a3b8)", flexShrink: 0 }}>{k}:</span>
-                                    <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={String(v)}>
-                                        {String(v)}
-                                    </span>
-                                </div>
-                            ))
-                        )}
-                    </div>
-                </div>
+                    onOpenAttributeTable={(layerId) => {
+                        setActiveTableLayerId(layerId);
+                    }}
+                    onUpdateProperties={(newProps) => {
+                        if (selectedTempFeature.layerId) {
+                            updateFeatureProperties(
+                                selectedTempFeature.layerId,
+                                selectedTempFeature.featureIndex ?? selectedTempFeature.featureId ?? 0,
+                                newProps
+                            );
+                        }
+                    }}
+                />
             )}
 
             {editingLayerId && editingLayer && (
                 <VectorLayerEditorBar
                     layerName={editingLayer.name}
                     activeMode={editorMode}
+                    selectedCount={
+                        editorMultiSelectedIds.length > 0
+                            ? editorMultiSelectedIds.length
+                            : editorSelectedFeature
+                            ? 1
+                            : 0
+                    }
+                    hasSelectedFeature={Boolean(editorSelectedFeature) || editorMultiSelectedIds.length > 0}
+                    onEditProperties={handleOpenEditorProperties}
+                    onDeleteSelectedFeature={handleDeleteEditorFeature}
                     onModeChange={(m) => {
                         setEditorMode(m);
                         editorAdapterRef.current?.setMode(m);
                     }}
+                    onUndo={() => editorAdapterRef.current?.undo()}
+                    onRedo={() => editorAdapterRef.current?.redo()}
+                    onReset={handleResetEditedLayer}
+                    onClear={handleClearEditedLayer}
                     onSave={handleSaveEditedLayer}
-                    onCancel={() => setEditingLayerId(null)}
+                    onCancel={handleCancelEditedLayer}
+                    style={{ left: chromeHidden ? 20 : treeWidth + 16 }}
                 />
             )}
 
@@ -1448,11 +2036,93 @@ export function MapWorkspacePage() {
                     layer={activeTableLayer}
                     onClose={() => {
                         setActiveTableLayerId(null);
+                        setTableSelectedFeatureIndexes([]);
                         map?.removeLayer("temp_feature_highlight");
                     }}
                     onZoomToFeature={handleZoomToTableFeature}
-                    selectedFeatureIndex={null}
-                    onSelectFeatureIndex={() => {}}
+                    onMultiSelectionChange={(indexes) => {
+                        setTableSelectedFeatureIndexes(indexes);
+                    }}
+                    selectedFeatureIndex={
+                        selectedTempFeature?.layerId === activeTableLayerId
+                            ? selectedTempFeature.featureIndex ?? null
+                            : null
+                    }
+                    onSelectFeatureIndex={(idx) => {
+                        if (idx == null || !activeTableLayer?.geojson) {
+                            setSelectedTempFeature(null);
+                            return;
+                        }
+                        const rawList = Array.isArray(activeTableLayer.geojson.features)
+                            ? activeTableLayer.geojson.features
+                            : activeTableLayer.geojson.type === "Feature"
+                            ? [activeTableLayer.geojson]
+                            : [];
+                        const feat = rawList[idx];
+                        if (!feat) return;
+                        setSelectedTempFeature({
+                            layerId: activeTableLayer.id,
+                            layerName: activeTableLayer.name,
+                            color: activeTableLayer.color,
+                            featureIndex: idx,
+                            featureId: feat.id,
+                            geometry: feat.geometry,
+                            properties: feat.properties || {},
+                            lngLat: [0, 0],
+                            x: window.innerWidth / 2,
+                            y: window.innerHeight / 2,
+                        });
+                    }}
+                    onUpdateFeatureProperties={(featIdx, newProps) => {
+                        if (activeTableLayerId) {
+                            updateFeatureProperties(activeTableLayerId, featIdx, newProps);
+                        }
+                    }}
+                    onAddField={(fieldName, defaultVal) => {
+                        if (!activeTableLayerId || !activeTableLayer?.geojson) return;
+                        const geo = JSON.parse(JSON.stringify(activeTableLayer.geojson));
+                        if (Array.isArray(geo.features)) {
+                            geo.features.forEach((f: any) => {
+                                f.properties = { ...(f.properties || {}), [fieldName]: defaultVal ?? "" };
+                            });
+                        } else if (geo.type === "Feature") {
+                            geo.properties = { ...(geo.properties || {}), [fieldName]: defaultVal ?? "" };
+                        }
+                        updateLayerGeojson(activeTableLayerId, geo);
+                    }}
+                    onDeleteField={(fieldName) => {
+                        if (!activeTableLayerId || !activeTableLayer?.geojson) return;
+                        const geo = JSON.parse(JSON.stringify(activeTableLayer.geojson));
+                        if (Array.isArray(geo.features)) {
+                            geo.features.forEach((f: any) => {
+                                if (f.properties) delete f.properties[fieldName];
+                            });
+                        } else if (geo.type === "Feature") {
+                            if (geo.properties) delete geo.properties[fieldName];
+                        }
+                        updateLayerGeojson(activeTableLayerId, geo);
+                    }}
+                    onDeleteFeatures={(indexes) => {
+                        if (!activeTableLayerId || !activeTableLayer?.geojson) return;
+                        const raw = activeTableLayer.geojson;
+                        const currentList = Array.isArray(raw.features) ? raw.features : [];
+                        const indexSet = new Set(indexes);
+                        const remaining = currentList
+                            .filter((_: any, idx: number) => !indexSet.has(idx))
+                            .map((f: any, idx: number) => ({
+                                ...f,
+                                id: idx,
+                                properties: {
+                                    ...(f.properties || {}),
+                                    _fid: idx,
+                                },
+                            }));
+                        const nextGeo = { ...raw, features: remaining };
+                        updateLayerGeojson(activeTableLayerId, nextGeo);
+                        setTableSelectedFeatureIndexes([]);
+                        setSelectedTempFeature(null);
+                        message.success(`已成功删除 ${indexes.length} 个要素`);
+                    }}
                 />
             )}
 

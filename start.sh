@@ -111,6 +111,29 @@ stop_port() {
       pkill -P "$pid" 2>/dev/null || true
       kill "$pid" 2>/dev/null || true
     done <<< "$pids"
+
+    local waited=0
+    while (( waited < 4 )); do
+      local remaining
+      remaining=$(port_pids "$port" || true)
+      if [[ -z "$remaining" ]]; then
+        break
+      fi
+      sleep 0.5
+      waited=$((waited + 1))
+    done
+
+    local remaining
+    remaining=$(port_pids "$port" || true)
+    if [[ -n "$remaining" ]]; then
+      echo "部分进程未能在预期内退出，强制终止 (SIGKILL): $remaining"
+      while read -r pid; do
+        [[ -n "$pid" ]] || continue
+        pkill -9 -P "$pid" 2>/dev/null || true
+        kill -9 "$pid" 2>/dev/null || true
+      done <<< "$remaining"
+      sleep 0.5
+    fi
     return 0
   fi
 

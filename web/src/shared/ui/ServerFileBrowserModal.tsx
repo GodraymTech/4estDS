@@ -209,8 +209,8 @@ export function ServerFileBrowserModal({
       title={title}
       onCancel={onClose}
       onOk={handleConfirm}
-      width={780}
-      okText="确认选择"
+      width={600}
+      okText="确认"
       cancelText="取消"
       destroyOnClose
       okButtonProps={{
@@ -238,20 +238,20 @@ export function ServerFileBrowserModal({
             icon={<HomeOutlined />}
             onClick={() => loadDirectory("/")}
           >
-            系统根目录
+            根
           </Button>
           <Button
             size="small"
             icon={<DesktopOutlined />}
             onClick={() => loadDirectory("/mnt")}
           >
-            挂载磁盘 (/mnt)
+            磁盘 (/mnt)
           </Button>
           <Button
             size="small"
             onClick={() => loadDirectory("/mnt/e")}
           >
-            E 盘 (/mnt/e)
+            E盘 (/mnt/e)
           </Button>
           {parentPath ? (
             <Button
@@ -296,7 +296,7 @@ export function ServerFileBrowserModal({
         {/* 当前目录内过滤 */}
         <Input
           prefix={<SearchOutlined style={{ color: "var(--color-text-muted, #bfbfbf)" }} />}
-          placeholder="在当前目录下按名字过滤..."
+          placeholder="过滤..."
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           allowClear

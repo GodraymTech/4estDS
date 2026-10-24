@@ -7,7 +7,15 @@ from loguru import logger as log
 
 from .. import paths
 from ..utils import get_image_dimensions
-from .cog import TIFF_FORMAT_LABELS, inspect_tiff_format, is_tiff_tile_ready, prepared_cog_path
+from .cog import (
+    TIFF_COG,
+    TIFF_FORMAT_LABELS,
+    TIFF_TILED,
+    TIFF_TILED_EXTERNAL_OVERVIEW,
+    inspect_tiff_format,
+    is_tiff_tile_ready,
+    prepared_cog_path,
+)
 from .scope import run_scope_calibration
 from .tiling import execute_slicing
 
@@ -44,28 +52,32 @@ def prepare_inference_image(
     if is_tiff:
         original_image_path = image_path
         source_status = inspect_tiff_format(image_path)
-        prepared_path, prepared_status = prepared_cog_path(image_path)
-        if is_tiff_tile_ready(prepared_status):
-            image_path = str(prepared_path)
-            path = prepared_path
+        if source_status in {TIFF_TILED, TIFF_TILED_EXTERNAL_OVERVIEW, TIFF_COG}:
             is_cog = True
-            width, height = get_image_dimensions(image_path)
-            has_large_size = width > seed_window_size or height > seed_window_size
-            if image_path != original_image_path:
-                cog_conversion = {
-                    "source_path": original_image_path,
-                    "cog_path": image_path,
-                    "source_format": source_status,
-                }
-                log.info("推理输入已转换为 COG: {}", image_path)
-            else:
-                log.info("推理输入已是可瓦片读取 TIFF: path={} status={}", image_path, prepared_status)
+            log.info("推理输入已是可分块窗口读取 TIFF ({}): {}", source_status, image_path)
         else:
-            log.warning(
-                "TIFF 无法准备为可瓦片读取格式，将降级到非 COG 路由: path={} status={}",
-                image_path,
-                TIFF_FORMAT_LABELS.get(prepared_status, prepared_status),
-            )
+            prepared_path, prepared_status = prepared_cog_path(image_path)
+            if is_tiff_tile_ready(prepared_status):
+                image_path = str(prepared_path)
+                path = prepared_path
+                is_cog = True
+                width, height = get_image_dimensions(image_path)
+                has_large_size = width > seed_window_size or height > seed_window_size
+                if image_path != original_image_path:
+                    cog_conversion = {
+                        "source_path": original_image_path,
+                        "cog_path": image_path,
+                        "source_format": source_status,
+                    }
+                    log.info("推理输入已转换为 COG: {}", image_path)
+                else:
+                    log.info("推理输入已是可瓦片读取 TIFF: path={} status={}", image_path, prepared_status)
+            else:
+                log.warning(
+                    "TIFF 无法准备为可瓦片读取格式，将降级到非 COG 路由: path={} status={}",
+                    image_path,
+                    TIFF_FORMAT_LABELS.get(prepared_status, prepared_status),
+                )
 
     if has_large_size:
         if resolved_slice_action == "dynamic" and is_tiff and is_cog:

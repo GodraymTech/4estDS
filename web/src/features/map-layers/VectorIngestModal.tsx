@@ -104,15 +104,16 @@ export function VectorIngestModal({
       await endpoints.createCustomVectorLayer({
         name: assetName.trim(),
         category: assetCategory,
+        tract_id: selectedTractId || null,
         geojson: layer.geojson,
         source_crs: layer.sourceCrs,
         style_config: layer.symbology,
       });
-      message.success(`已成功将 [${assetName.trim()}] 沉淀至通用矢量资产库`);
+      message.success(`已将 [${assetName.trim()}] 存入服务器数据库`);
       onSuccess?.();
       onClose();
     } catch (err: any) {
-      message.error(err.message || "保存至资产库失败");
+      message.error(err.message || "保存至数据库失败");
     } finally {
       setSubmitting(false);
     }
@@ -283,22 +284,32 @@ export function VectorIngestModal({
 
       {/* 各通道专属配置区域 */}
       {channel === "library" && (
-        <Space direction="vertical" style={{ width: "100%" }} size={10}>
-          <div>
+        <Space direction="vertical" style={{ width: "100%" }} size={12}>
+          <div style={{ display: "grid", gridTemplateColumns: "70px 1fr", alignItems: "center", gap: 10 }}>
             <Text style={{ fontSize: 12, fontWeight: 500 }}>资产名称</Text>
             <Input
               value={assetName}
               onChange={(e) => setAssetName(e.target.value)}
               placeholder="例如: 2025红树林真值对比图层"
-              style={{ marginTop: 4 }}
             />
           </div>
-          <div>
+          <div style={{ display: "grid", gridTemplateColumns: "70px 1fr", alignItems: "center", gap: 10 }}>
+            <Text style={{ fontSize: 12, fontWeight: 500 }}>选择地块</Text>
+            <Select
+              allowClear
+              placeholder="可留空（代表全域通用资产）"
+              value={selectedTractId || undefined}
+              onChange={(val) => setSelectedTractId(val || null)}
+              style={{ width: "100%" }}
+              options={tractList.map((t) => ({ label: t.name, value: t.id }))}
+            />
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "70px 1fr", alignItems: "center", gap: 10 }}>
             <Text style={{ fontSize: 12, fontWeight: 500 }}>分类标签</Text>
             <Select
               value={assetCategory}
               onChange={setAssetCategory}
-              style={{ width: "100%", marginTop: 4 }}
+              style={{ width: "100%" }}
               options={[
                 { label: "通用", value: "通用" },
                 { label: "真值核查", value: "真值核查" },
@@ -309,14 +320,13 @@ export function VectorIngestModal({
               ]}
             />
           </div>
-          <div>
-            <Text style={{ fontSize: 12, fontWeight: 500 }}>资产备注 (选填)</Text>
+          <div style={{ display: "grid", gridTemplateColumns: "70px 1fr", alignItems: "flex-start", gap: 10 }}>
+            <Text style={{ fontSize: 12, fontWeight: 500, marginTop: 4 }}>资产备注</Text>
             <Input.TextArea
               rows={2}
               value={assetDesc}
               onChange={(e) => setAssetDesc(e.target.value)}
-              placeholder="说明图层来源、版本或适用范围"
-              style={{ marginTop: 4 }}
+              placeholder="说明图层来源、版本或适用范围 (选填)"
             />
           </div>
         </Space>

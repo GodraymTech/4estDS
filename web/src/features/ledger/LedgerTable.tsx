@@ -38,16 +38,16 @@ import {
     InfoCircleOutlined,
     ReloadOutlined,
     SyncOutlined,
-    UploadOutlined,
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { endpoints, queryKeys, type ArtifactNode, type AssetRow } from "../../shared/api";
+import { endpoints, queryKeys, type ArtifactNode, type AssetRow, type AssetTaskStateResult } from "../../shared/api";
 import { env } from "../../shared/config/env";
 import { formatAreaLedgerValue } from "../../entities/effective-area";
 import { ServerFileBrowserModal } from "../../shared/ui/ServerFileBrowserModal";
-import { ImportVectorModal } from "./ImportVectorModal";
+import { VectorImportCollapse } from "./ImportVectorModal";
+import { ConvertFormatModal } from "./ConvertFormatModal";
 
-const { Text } = Typography;
+const { Text, Paragraph } = Typography;
 
 type ViewMode = "list" | "tree";
 type ModalMode = "create" | "edit" | null;
@@ -72,12 +72,10 @@ export function LedgerTable() {
     const [modalMode, setModalMode] = useState<ModalMode>(null);
     const [editing, setEditing] = useState<AssetRow | null>(null);
     const [expanded, setExpanded] = useState<readonly string[]>([]);
-    const [cogStatusMap, setCogStatusMap] = useState<Record<string, { progress: number; remaining: number | null }>>({});
     const lastInspectedPath = useRef("");
     const [sortList, setSortList] = useState<Array<{ columnKey: string; order: "ascend" | "descend" }>>([]);
     const [serverFileBrowserOpen, setServerFileBrowserOpen] = useState(false);
     const [pageSize, setPageSize] = useState(20);
-    const [importVectorTarget, setImportVectorTarget] = useState<AssetRow | null>(null);
     const [vectorBrowserOpen, setVectorBrowserOpen] = useState(false);
 
     // 本地最近使用的 TIFF 路径记忆
@@ -123,6 +121,42 @@ export function LedgerTable() {
             return hasConverting ? 1200 : false;
         },
     });
+
+    const activeTasksQuery = useQuery({
+        queryKey: ["activeAssetTasks"],
+        queryFn: endpoints.listActiveAssetTasks,
+        refetchInterval: (query) => {
+            const hasRunning = (query.state.data || []).some(
+                (t) => t.status === "running" || t.status === "pending"
+            );
+            return hasRunning ? 1500 : 8000;
+        },
+    });
+
+    const activeTasksMap = useMemo(() => {
+        const map = new Map<string, AssetTaskStateResult>();
+        (activeTasksQuery.data || []).forEach((t) => {
+            if (t.status === "running" || t.status === "pending") {
+                map.set(`${t.phase_id}|${t.tiff_id}`, t);
+                if (t.source_path) map.set(t.source_path, t);
+            }
+        });
+        return map;
+    }, [activeTasksQuery.data]);
+
+    const cancelAssetTaskMutation = useMutation({
+        mutationFn: endpoints.cancelAssetTask,
+        onSuccess: (res) => {
+            message.info(res.message);
+            activeTasksQuery.refetch();
+            queryClient.invalidateQueries({ queryKey: queryKeys.assets });
+            queryClient.invalidateQueries({ queryKey: queryKeys.tiffs });
+        },
+        onError: (e) => message.error(e instanceof Error ? e.message : "取消任务失败"),
+    });
+
+    const [convertModalRow, setConvertModalRow] = useState<AssetRow | null>(null);
+    const [moveDirBrowserOpen, setMoveDirBrowserOpen] = useState(false);
     const adminDistricts = useQuery({
         queryKey: ["admin-districts", env.overviewRegion],
         queryFn: () => endpoints.listAdminDistricts(env.overviewRegion, 3),
@@ -164,61 +198,6 @@ export function LedgerTable() {
             message.success("COG 转换完成");
         },
         onError: (e) => message.error(e instanceof Error ? e.message : "COG 转换失败"),
-    });
-
-    const cancelRowCog = useMutation({
-        mutationFn: async (row: AssetRow) => {
-            if (!row.source_path) throw new Error("该 TIFF 缺少可取消路径");
-            return endpoints.cancelAssetCog(row.source_path);
-        },
-        onSuccess: (res, row) => {
-            convertRowCog.reset();
-            if (row.source_path) {
-                const path = row.source_path;
-                setCogStatusMap((prev) => {
-                    const next = { ...prev };
-                    delete next[path];
-                    return next;
-                });
-                queryClient.setQueryData<AssetRow[]>(queryKeys.assets, (old) => {
-                    if (!old) return old;
-                    return old.map((r) => (r.source_path === path ? { ...r, is_converting: false } : r));
-                });
-            }
-            message.info(res.message);
-            queryClient.invalidateQueries({ queryKey: queryKeys.assets });
-            queryClient.invalidateQueries({ queryKey: queryKeys.tiffs });
-        },
-        onError: (e) => message.error(e instanceof Error ? e.message : "取消转码失败"),
-    });
-
-    const convertRowCog = useMutation({
-        mutationFn: async (row: AssetRow) => {
-            if (!row.source_path || !row.phase_id || !row.tiff_id) {
-                throw new Error("该 TIFF 缺少可转换路径或资产标识");
-            }
-            const converted = await endpoints.convertAssetCog(row.source_path);
-            const data = await endpoints.patchAssetTiff(row.phase_id, row.tiff_id, {
-                new_path: converted.cog_path,
-                image_name: stripTiffSuffix(converted.cog_display_path),
-                tiff_type: converted.tiff_type,
-            });
-            return { data, converted };
-        },
-        onSuccess: ({ data, converted }) => {
-            queryClient.setQueryData(queryKeys.assets, data);
-            queryClient.invalidateQueries({ queryKey: queryKeys.assets });
-            queryClient.invalidateQueries({ queryKey: queryKeys.tiffs });
-            message.success(`已转换为 COG：${converted.cog_display_path}`);
-        },
-        onError: (e) => {
-            const msg = e instanceof Error ? e.message : "COG 转换失败";
-            if (msg.includes("409")) {
-                queryClient.invalidateQueries({ queryKey: queryKeys.assets });
-                return;
-            }
-            message.error(msg);
-        },
     });
 
     const createTiff = useMutation({
@@ -420,50 +399,7 @@ export function LedgerTable() {
 
 
 
-    // 自动感知全行 is_converting 状态并轮询真实物理进度与自适应 ETA
-    useEffect(() => {
-        const convertingPaths = new Set<string>();
-        (rows || []).forEach((r) => {
-            if (r.is_converting && r.source_path) {
-                convertingPaths.add(r.source_path);
-            }
-        });
-        if (convertRowCog.isPending && convertRowCog.variables?.source_path) {
-            convertingPaths.add(convertRowCog.variables.source_path);
-        }
 
-        if (convertingPaths.size === 0) return;
-
-        const pollActiveCogs = async () => {
-            let hasFinished = false;
-            for (const path of convertingPaths) {
-                try {
-                    const res = await endpoints.getCogStatus(path);
-                    if (res.is_converting) {
-                        setCogStatusMap((prev) => ({
-                            ...prev,
-                            [path]: {
-                                progress: Math.max(3, res.progress),
-                                remaining: Math.ceil(res.eta_seconds),
-                            },
-                        }));
-                    } else if (res.status === "completed") {
-                        hasFinished = true;
-                    }
-                } catch {
-                    // ignore
-                }
-            }
-            if (hasFinished) {
-                queryClient.invalidateQueries({ queryKey: queryKeys.assets });
-                queryClient.invalidateQueries({ queryKey: queryKeys.tiffs });
-            }
-        };
-
-        pollActiveCogs();
-        const timer = window.setInterval(pollActiveCogs, 1000);
-        return () => window.clearInterval(timer);
-    }, [rows, convertRowCog.isPending, convertRowCog.variables, queryClient]);
 
     useEffect(() => {
         if (modalMode !== "create") return;
@@ -622,7 +558,6 @@ export function LedgerTable() {
             dataIndex: "file_size_gb",
             key: "file_size_gb",
             width: 85,
-            align: "right",
             render: (v: number | undefined) => (v ? `${v} GB` : "-"),
         },
         {
@@ -643,8 +578,7 @@ export function LedgerTable() {
             ),
             dataIndex: "area_hm2",
             key: "area_hm2",
-            width: 130,
-            align: "right",
+            width: 100,
             render: (v: number | undefined, row) => formatAreaLedgerValue(v, row.effective_area_hm2),
             sorter: true,
             sortOrder: sortList.find((s) => s.columnKey === "area_hm2")?.order || null,
@@ -700,15 +634,6 @@ export function LedgerTable() {
                     </Tooltip>
                     <Tooltip title="编辑元信息">
                         <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(row)} />
-                    </Tooltip>
-                    <Tooltip title="导入外源检测框">
-                        <Button
-                            type="link"
-                            size="small"
-                            icon={<UploadOutlined />}
-                            disabled={!row.tiff_id || !row.phase_id}
-                            onClick={() => setImportVectorTarget(row)}
-                        />
                     </Tooltip>
                     {row.tiff_id && row.phase_id ? (
                         <Popconfirm
@@ -796,6 +721,48 @@ export function LedgerTable() {
         form.resetFields();
     }
 
+    const editingMoveTask = useMemo(() => {
+        if (!editing) return null;
+        return (
+            (editing.phase_id && editing.tiff_id ? activeTasksMap.get(`${editing.phase_id}|${editing.tiff_id}`) : null) ||
+            (editing.source_path ? activeTasksMap.get(editing.source_path) : null)
+        );
+    }, [editing, activeTasksMap]);
+
+    function handleMoveDirSelected(dirPath: string) {
+        setMoveDirBrowserOpen(false);
+        if (!editing || !editing.phase_id || !editing.tiff_id || !editing.source_path) return;
+        Modal.confirm({
+            title: "确认迁移影像位置",
+            content: (
+                <div>
+                    <Paragraph>将当前文件移动至目标目录：</Paragraph>
+                    <Text code style={{ wordBreak: "break-all" }}>{dirPath}</Text>
+                    <Paragraph type="secondary" style={{ marginTop: 8, fontSize: 12 }}>
+                        系统将在后台流式迁移影像文件（若存在伴生 .ovr 金字塔也将一并移动），原路径将保留在历史版本中，主路径自动切换。
+                    </Paragraph>
+                </div>
+            ),
+            okText: "开始移动 (后台执行)",
+            cancelText: "取消",
+            onOk: async () => {
+                try {
+                    await endpoints.createAssetTask({
+                        task_type: "move_file",
+                        phase_id: editing.phase_id!,
+                        tiff_id: editing.tiff_id!,
+                        source_path: editing.source_path!,
+                        target_dir: dirPath,
+                    });
+                    message.success("文件移动任务已在后台启动");
+                    activeTasksQuery.refetch();
+                } catch (e) {
+                    message.error(e instanceof Error ? e.message : "提交移动任务失败");
+                }
+            },
+        });
+    }
+
     function openEdit(row: AssetRow) {
         setEditing(row);
         setModalMode("edit");
@@ -843,47 +810,78 @@ export function LedgerTable() {
 
     function tiffStatusCell(row: AssetRow) {
         const type = row.tiff_type || "invalid";
-        if (type === "COG" || type === "ext_ovr") {
-            return <Tag color="success">{tiffTypeLabel(type)}</Tag>;
-        }
 
-        const converting =
-            Boolean(row.is_converting) ||
-            (convertRowCog.isPending
-                && convertRowCog.variables?.phase_id === row.phase_id
-                && convertRowCog.variables?.tiff_id === row.tiff_id);
+        // 优先检查当前行是否存在正在执行的后台维护任务 (转码/OVR/移动)
+        const rowTask = (row.phase_id && row.tiff_id ? activeTasksMap.get(`${row.phase_id}|${row.tiff_id}`) : null)
+            || (row.source_path ? activeTasksMap.get(row.source_path) : null);
 
-        if (converting) {
-            const isCancelling = cancelRowCog.isPending && cancelRowCog.variables?.source_path === row.source_path;
-            const statusInfo = row.source_path ? cogStatusMap[row.source_path] : null;
-            const remainingText = formatSeconds(statusInfo?.remaining ?? null);
+        if (rowTask && (rowTask.status === "running" || rowTask.status === "pending")) {
+            const isCancelling = cancelAssetTaskMutation.isPending && cancelAssetTaskMutation.variables === rowTask.task_id;
+            const remainingText = formatSeconds(rowTask.eta_seconds ?? null);
+            const taskLabel = rowTask.task_type === "build_ovr" ? "OVR" : (rowTask.task_type === "move_file" ? "迁移" : "COG");
+            const progressDisplay = remainingText ? `${rowTask.progress}% (${remainingText})` : `${rowTask.progress}%`;
+            const tooltipTitle = rowTask.detail ? `${rowTask.detail} (${progressDisplay})` : `${taskLabel}: ${progressDisplay}`;
 
             return (
                 <div style={TIFF_STATUS_CELL}>
-                    <Space size={2} align="center">
-                        <Tag color="processing" icon={<SyncOutlined spin />}>
-                            {remainingText ? `${remainingText}` : "转码中"}
-                        </Tag>
-                        <Tooltip title="取消">
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 2, width: "100%" }}>
+                        <Tooltip title={tooltipTitle}>
+                            <Tag
+                                color="processing"
+                                icon={<SyncOutlined spin />}
+                                style={{ margin: 0, paddingInline: 4, fontSize: 11, lineHeight: "18px" }}
+                            >
+                                {`${rowTask.progress}%`}
+                            </Tag>
+                        </Tooltip>
+                        <Popconfirm
+                            title="确认中止后台任务？"
+                            onConfirm={() => cancelAssetTaskMutation.mutate(rowTask.task_id)}
+                            okText="中止"
+                            cancelText="继续"
+                        >
                             <Button
                                 danger
                                 type="text"
                                 size="small"
-                                style={{ padding: "0 2px", height: "auto" }}
-                                icon={<CloseOutlined style={{ fontSize: 11 }} />}
+                                style={{ padding: 0, width: 16, height: 16, minWidth: 16, lineHeight: "16px" }}
+                                icon={<CloseOutlined style={{ fontSize: 10 }} />}
                                 loading={isCancelling}
-                                onClick={() => cancelRowCog.mutate(row)}
                             />
-                        </Tooltip>
-                    </Space>
+                        </Popconfirm>
+                    </div>
                     <Progress
-                        percent={statusInfo?.progress && statusInfo.progress > 0 ? statusInfo.progress : 15}
+                        percent={rowTask.progress && rowTask.progress > 0 ? rowTask.progress : 15}
                         showInfo={false}
                         status="active"
                         size="small"
                         style={ROW_PROGRESS}
                     />
                 </div>
+            );
+        }
+
+        if (type === "COG") {
+            return <Tag color="success">{tiffTypeLabel(type)}</Tag>;
+        }
+
+        if (type === "ext_ovr") {
+            return (
+                <Tooltip title="可转COG">
+                    <Button
+                        type="link"
+                        size="small"
+                        style={{ padding: 0, height: "auto" }}
+                        disabled={!row.source_path}
+                        onClick={() => {
+                            setConvertModalRow(row);
+                        }}
+                    >
+                        <Tag color="success" style={{ cursor: row.source_path ? "pointer" : "default", marginInlineEnd: 0 }}>
+                            {tiffTypeLabel(type)}
+                        </Tag>
+                    </Button>
+                </Tooltip>
             );
         }
 
@@ -897,10 +895,10 @@ export function LedgerTable() {
                             type="link"
                             disabled={!row.source_path}
                             onClick={() => {
-                                convertRowCog.mutate(row);
+                                setConvertModalRow(row);
                             }}
                         >
-                            转 COG
+                            转码
                         </Button>
                     </Space>
                 </div>
@@ -918,6 +916,23 @@ export function LedgerTable() {
                 <Button type="link" size="small" disabled={!row.source_path} onClick={() => navigate(taskInferPath(row))}>
                     未检测
                 </Button>
+            );
+        }
+        if (row.status === "已检测") {
+            return (
+                <Tooltip title="点击跳转推理">
+                    <Button
+                        type="link"
+                        size="small"
+                        disabled={!row.source_path}
+                        onClick={() => navigate(taskInferPath(row))}
+                        style={{ padding: 0, height: "auto" }}
+                    >
+                        <Tag color="success" style={{ cursor: row.source_path ? "pointer" : "default", margin: 0 }}>
+                            已检测
+                        </Tag>
+                    </Button>
+                </Tooltip>
             );
         }
         return statusTag(row.status);
@@ -1014,6 +1029,36 @@ export function LedgerTable() {
                             opacity: 0.55;
                             background-color: rgba(255, 77, 79, 0.04) !important;
                         }
+                        .ant-table-wrapper .ant-table-tbody > tr.ant-table-row {
+                            transition: background-color 0.18s ease, box-shadow 0.18s ease;
+                        }
+                        .ant-table-wrapper .ant-table-tbody > tr.ant-table-row:hover > td {
+                            background-color: #f3f8fe !important;
+                            box-shadow: inset 0 1px 0 rgba(22, 119, 255, 0.22), inset 0 -1px 0 rgba(22, 119, 255, 0.22), 0 3px 8px rgba(0, 0, 0, 0.06) !important;
+                            position: relative;
+                            z-index: 2;
+                        }
+                        .ant-table-wrapper .ant-table-tbody > tr.ant-table-row:hover > td:first-child {
+                            box-shadow: inset 1px 1px 0 rgba(22, 119, 255, 0.22), inset 0 -1px 0 rgba(22, 119, 255, 0.22), -2px 3px 8px rgba(0, 0, 0, 0.06) !important;
+                        }
+                        .ant-table-wrapper .ant-table-tbody > tr.ant-table-row:hover > td:last-child {
+                            box-shadow: inset -1px 1px 0 rgba(22, 119, 255, 0.22), inset 0 -1px 0 rgba(22, 119, 255, 0.22), 2px 3px 8px rgba(0, 0, 0, 0.06) !important;
+                        }
+                        :root[data-theme="dark"] .ant-table-wrapper .ant-table-tbody > tr.ant-table-row:hover > td,
+                        [data-theme="dark"] .ant-table-wrapper .ant-table-tbody > tr.ant-table-row:hover > td {
+                            background-color: rgba(54, 183, 167, 0.12) !important;
+                            box-shadow: inset 0 1px 0 rgba(54, 183, 167, 0.35), inset 0 -1px 0 rgba(54, 183, 167, 0.35), 0 3px 12px rgba(0, 0, 0, 0.5) !important;
+                            position: relative;
+                            z-index: 2;
+                        }
+                        :root[data-theme="dark"] .ant-table-wrapper .ant-table-tbody > tr.ant-table-row:hover > td:first-child,
+                        [data-theme="dark"] .ant-table-wrapper .ant-table-tbody > tr.ant-table-row:hover > td:first-child {
+                            box-shadow: inset 1px 1px 0 rgba(54, 183, 167, 0.35), inset 0 -1px 0 rgba(54, 183, 167, 0.35), -2px 3px 12px rgba(0, 0, 0, 0.5) !important;
+                        }
+                        :root[data-theme="dark"] .ant-table-wrapper .ant-table-tbody > tr.ant-table-row:hover > td:last-child,
+                        [data-theme="dark"] .ant-table-wrapper .ant-table-tbody > tr.ant-table-row:hover > td:last-child {
+                            box-shadow: inset -1px 1px 0 rgba(54, 183, 167, 0.35), inset 0 -1px 0 rgba(54, 183, 167, 0.35), 2px 3px 12px rgba(0, 0, 0, 0.5) !important;
+                        }
                     `}</style>
                     <Table<AssetRow>
                         rowKey={rowKey}
@@ -1056,6 +1101,7 @@ export function LedgerTable() {
                     setModalMode(null);
                     inspect.reset();
                     convertCog.reset();
+                    createTiff.reset();
                     lastInspectedPath.current = "";
                 }}
                 onOk={submitModal}
@@ -1135,10 +1181,10 @@ export function LedgerTable() {
                                             style={{ marginTop: 6, fontSize: 12, padding: "6px 10px" }}
                                             message={
                                                 <div style={{ display: "grid", gap: 2 }}>
-                                                    <div>导入后，强烈建议执行“转COG”。</div>
-                                                    <div>❓ COG（Cloud Optimized GeoTIFF）相当于将”.tif.ovr“文件内置于”.tif”自身，是更高效的地图渲染格式。</div>
-                                                    <div>ℹ️ 转换完成后，您可选择删除原有的“.tif”和“.tif.ovr”等文件，以节省空间。</div>
-                                                    <div>⚠️ 该操作比较耗时。</div>
+                                                    <div>导入后，强烈建议转 "OVR" 或 "COG"</div>
+                                                    <div>1️⃣ ”*.tif.ovr“ 文件是 tif 文件的外置金字塔, 加速地图渲染。耗时 1～3 分钟。</div>
+                                                    <div>2️⃣ "*_cog.tif" 文件是 tif 文件的内置金字塔, 更高效。耗时 3～20 分钟。</div>
+                                                    <div>⚠️    拥有COG后，可删除“*.tif”和“*.tif.ovr”等文件，以节省空间。</div>
                                                 </div>
                                             }
                                         />
@@ -1180,28 +1226,87 @@ export function LedgerTable() {
                             <Input placeholder="默认当前文件名" />
                         </Form.Item>
                         {modalMode === "edit" ? (
-                            <Form.Item name="new_path" label="新路径">
-                                <Input placeholder="追加到路径版本" />
-                            </Form.Item>
+                            <div style={{ gridColumn: "1 / -1", marginBottom: 12 }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                                    <span style={{ fontSize: 14, color: "var(--color-text)" }}>图像路径</span>
+                                    <Button
+                                        size="small"
+                                        icon={<FolderOpenOutlined />}
+                                        style={{
+                                            fontSize: 12,
+                                            height: 22,
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                        }}
+                                        onClick={() => setMoveDirBrowserOpen(true)}
+                                        disabled={Boolean(editingMoveTask && editingMoveTask.status === "running")}
+                                    >
+                                        移动
+                                    </Button>
+                                </div>
+                                <Form.Item name="new_path" noStyle>
+                                    <Input
+                                        placeholder="输入新路径（追加至版本历史），或点击右上角执行物理移动"
+                                        style={{ width: "100%" }}
+                                    />
+                                </Form.Item>
+                                {editingMoveTask && editingMoveTask.task_type === "move_file" && editingMoveTask.status === "running" && (
+                                    <div
+                                        style={{
+                                            marginTop: 6,
+                                            padding: "6px 10px",
+                                            background: "var(--color-fill-quaternary, rgba(0,0,0,0.02))",
+                                            borderRadius: 6,
+                                            border: "1px solid var(--color-border-secondary, rgba(0,0,0,0.06))",
+                                        }}
+                                    >
+                                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11 }}>
+                                            <Space size={4}>
+                                                <SyncOutlined spin style={{ color: "var(--color-primary, #1677ff)" }} />
+                                                <span style={{ color: "var(--color-text-secondary)" }}>{editingMoveTask.detail || "正在跨目录/跨盘迁移..."}</span>
+                                            </Space>
+                                            <span style={{ fontWeight: 500 }}>{editingMoveTask.progress}%</span>
+                                        </div>
+                                        <Progress
+                                            percent={editingMoveTask.progress}
+                                            size={["100%", 3]}
+                                            showInfo={false}
+                                            status="active"
+                                            style={{ margin: "4px 0 0 0" }}
+                                        />
+                                    </div>
+                                )}
+                            </div>
                         ) : null}
                     </div>
-                    <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 8 }}>
-                        <Form.Item
-                            name="vector_path"
-                            label="(可选) 导入外源检测框"
-                            style={{ flex: 1, marginBottom: 8 }}
-                        >
-                            <Input placeholder=".shp / .zip / .geojson / .gpkg" />
-                        </Form.Item>
-                        <div style={{ marginTop: 29 }}>
-                            <Button
-                                icon={<FolderOpenOutlined />}
-                                onClick={() => setVectorBrowserOpen(true)}
+                    {modalMode === "edit" && editing ? (
+                        <VectorImportCollapse
+                            row={editing}
+                            onSuccess={() => {
+                                assets.refetch();
+                                queryClient.invalidateQueries({ queryKey: queryKeys.assets });
+                                queryClient.invalidateQueries({ queryKey: queryKeys.tiffs });
+                            }}
+                        />
+                    ) : (
+                        <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 8 }}>
+                            <Form.Item
+                                name="vector_path"
+                                label="(可选) 导入外源检测框"
+                                style={{ flex: 1, marginBottom: 8 }}
                             >
-                                选择
-                            </Button>
+                                <Input placeholder=".shp / .zip / .geojson / .gpkg" />
+                            </Form.Item>
+                            <div style={{ marginTop: 29 }}>
+                                <Button
+                                    icon={<FolderOpenOutlined />}
+                                    onClick={() => setVectorBrowserOpen(true)}
+                                >
+                                    选择
+                                </Button>
+                            </div>
                         </div>
-                    </div>
+                    )}
                 </Form>
             </Modal>
             <ServerFileBrowserModal
@@ -1218,14 +1323,6 @@ export function LedgerTable() {
                 defaultPath={form.getFieldValue("input_path")}
                 allowedExtensions={[".tif", ".tiff", ".img", ".png", ".jpg", ".jpeg", ".dem", ".dsm"]}
             />
-            <ImportVectorModal
-                open={Boolean(importVectorTarget)}
-                row={importVectorTarget}
-                onClose={() => setImportVectorTarget(null)}
-                onSuccess={() => {
-                    assets.refetch();
-                }}
-            />
             <ServerFileBrowserModal
                 open={vectorBrowserOpen}
                 onClose={() => setVectorBrowserOpen(false)}
@@ -1237,6 +1334,24 @@ export function LedgerTable() {
                 title="选择场外矢量文件 (.shp, .zip, .geojson, .gpkg, .kmz)"
                 defaultPath={form.getFieldValue("vector_path") || form.getFieldValue("input_path")}
                 allowedExtensions={[".zip", ".shp", ".geojson", ".json", ".gpkg", ".kml", ".kmz", ".fgb"]}
+            />
+            {/* 转码格式与存储选择弹窗 */}
+            <ConvertFormatModal
+                open={Boolean(convertModalRow)}
+                row={convertModalRow}
+                onClose={() => setConvertModalRow(null)}
+                onStarted={() => {
+                    activeTasksQuery.refetch();
+                }}
+            />
+            {/* 编辑资产移动目录选择 */}
+            <ServerFileBrowserModal
+                open={moveDirBrowserOpen}
+                onClose={() => setMoveDirBrowserOpen(false)}
+                onSelect={handleMoveDirSelected}
+                selectType="dir"
+                title="迁移到文件夹..."
+                defaultPath={editing?.source_path ? editing.source_path.substring(0, editing.source_path.lastIndexOf("/")) : undefined}
             />
         </Space>
     );
@@ -1576,8 +1691,8 @@ const GUANGDONG_CITY_OPTIONS = [
 ];
 
 const FULL: CSSProperties = { width: "100%" };
-const TIFF_STATUS_CELL: CSSProperties = { width: "100%", minWidth: 150 };
-const ROW_PROGRESS: CSSProperties = { marginTop: 2, marginBottom: 0 };
+const TIFF_STATUS_CELL: CSSProperties = { width: "100%", maxWidth: "100%", boxSizing: "border-box" };
+const ROW_PROGRESS: CSSProperties = { marginTop: 2, marginBottom: 0, width: "100%" };
 const TOOL_ROW: CSSProperties = {
     display: "flex",
     justifyContent: "space-between",

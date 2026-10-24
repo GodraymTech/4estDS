@@ -107,6 +107,7 @@ export class MapLibreController implements MapController {
       map.addSource(sourceId, {
         type: "geojson",
         data: toMapLibreGeoJson(spec.data),
+        promoteId: "_fid",
       });
     } else if (this.sourceDataRefs.get(sourceId) !== spec.data) {
       this.sourceDataRefs.set(sourceId, spec.data);
@@ -136,11 +137,19 @@ export class MapLibreController implements MapController {
         type: "circle",
         source: sourceId,
         paint: {
-          "circle-radius": ["interpolate", ["linear"], ["zoom"], 8, 2, 16, 6],
+          "circle-radius": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            6, 3.0,
+            10, 5.0,
+            14, 6.5,
+            18, 8.5,
+          ],
           "circle-color": (spec.color ?? DEFAULT_POINT_COLOR) as never,
           "circle-stroke-color": "#ffffff",
-          "circle-stroke-width": 0.5,
-          "circle-opacity": spec.opacity ?? 0.85,
+          "circle-stroke-width": 1.2,
+          "circle-opacity": spec.opacity ?? 0.9,
         },
       });
     } else if (spec.kind === "line") {
@@ -169,20 +178,28 @@ export class MapLibreController implements MapController {
         },
       });
     }
-    map.moveLayer(spec.id);
+    if (spec.kind === "point") {
+      map.moveLayer(spec.id);
+    }
   }
 
   removeLayer(id: string): void {
     this.rasterOverlayTileKeys.delete(id);
     const map = this.map;
     if (!map) return;
-    if (map.getLayer(id)) map.removeLayer(id);
-    if (map.getSource(id)) {
+    let sourceId: string | undefined = undefined;
+    if (map.getLayer(id)) {
+      sourceId = (map.getLayer(id) as any)?.source;
+      map.removeLayer(id);
+    }
+    const checkSourceId = sourceId || id;
+    if (map.getSource(checkSourceId)) {
       const isUsedByOtherLayers = (map.getStyle()?.layers ?? []).some(
-        (l: any) => l.source === id && l.id !== id,
+        (l: any) => l.source === checkSourceId,
       );
       if (!isUsedByOtherLayers) {
-        map.removeSource(id);
+        map.removeSource(checkSourceId);
+        this.sourceDataRefs.delete(checkSourceId);
       }
     }
   }
