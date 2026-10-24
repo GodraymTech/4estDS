@@ -193,6 +193,15 @@ start_app() {
     echo "生产服务已在运行中 (端口 $PORT_API)。"
     return
   fi
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user list-unit-files 4estds.service 2>/dev/null | grep -q 4estds.service; then
+    echo "正在通过 systemd 启动 4estDS 生产服务..."
+    systemctl --user start 4estds
+    sleep 1.2
+    if port_listening "$PORT_API"; then
+      echo "生产服务已成功启动 (端口 $PORT_API)。"
+    fi
+    return
+  fi
   rm -f "$BACKEND_PID_FILE"
   echo "正在启动 4estDS 生产服务 (端口 $PORT_API，托管静态前端与 API)..."
   cd "$CURRENT_APP"
@@ -230,6 +239,10 @@ stop_one() {
 
 stop_services() {
   echo ">>> 停止 4estDS 生产服务"
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet 4estds 2>/dev/null; then
+    echo "检测到 systemd 托管，正在通过 systemd 停止 4estds.service..."
+    systemctl --user stop 4estds 2>/dev/null || true
+  fi
   stop_one "生产后端服务 ($PORT_API)" "$BACKEND_PID_FILE" "uvicorn" || true
   local pids
   pids=$(port_pids "$PORT_API" || true)

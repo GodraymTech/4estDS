@@ -898,3 +898,37 @@ export interface CustomVectorLayerDetailOut extends CustomVectorLayerItem {
   geojson: any;
 }
 
+export interface DatabaseItem {
+  name: string;
+  display_name: string;
+  is_active: boolean;
+  size_bytes: number;
+  size_formatted: string;
+  updated_at: string;
+  tract_count: number;
+  tiff_count: number;
+  run_count: number;
+  is_valid: boolean;
+}
+
+export interface DatabaseListOut {
+  active_db: string;
+  databases: DatabaseItem[];
+}
+
+export interface DatabaseCreateRequest {
+  name: string;
+  switch_now?: boolean;
+}
+
+export interface DatabaseRenameRequest {
+  old_name: string;
+  new_name: string;
+}
+
+export interface DatabaseImportServerRequest {
+  server_path: string;
+  custom_name?: string;
+  switch_now?: boolean;
+}
+

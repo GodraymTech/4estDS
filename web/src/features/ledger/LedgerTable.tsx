@@ -38,6 +38,7 @@ import {
     InfoCircleOutlined,
     ReloadOutlined,
     SyncOutlined,
+    UnorderedListOutlined,
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { endpoints, queryKeys, type ArtifactNode, type AssetRow, type AssetTaskStateResult } from "../../shared/api";
@@ -46,6 +47,7 @@ import { formatAreaLedgerValue } from "../../entities/effective-area";
 import { ServerFileBrowserModal } from "../../shared/ui/ServerFileBrowserModal";
 import { VectorImportCollapse } from "./ImportVectorModal";
 import { ConvertFormatModal } from "./ConvertFormatModal";
+import { DatabaseManagerModal } from "./DatabaseManagerModal";
 
 const { Text, Paragraph } = Typography;
 
@@ -157,6 +159,16 @@ export function LedgerTable() {
 
     const [convertModalRow, setConvertModalRow] = useState<AssetRow | null>(null);
     const [moveDirBrowserOpen, setMoveDirBrowserOpen] = useState(false);
+    const [dbModalOpen, setDbModalOpen] = useState(false);
+
+    const databasesQuery = useQuery({
+        queryKey: queryKeys.databases,
+        queryFn: endpoints.listDatabases,
+        staleTime: 30000,
+    });
+    const activeDbDisplayName = databasesQuery.data?.active_db
+        ? databasesQuery.data.active_db.replace(/\.sqlite$/, "")
+        : "4estds";
     const adminDistricts = useQuery({
         queryKey: ["admin-districts", env.overviewRegion],
         queryFn: () => endpoints.listAdminDistricts(env.overviewRegion, 3),
@@ -979,6 +991,15 @@ export function LedgerTable() {
                     style={SEARCH}
                 />
                 <Space wrap size={8}>
+                    <Tooltip title="数据库管理">
+                        <Button
+                            icon={<DatabaseOutlined style={{ color: "#1677ff" }} />}
+                            onClick={() => setDbModalOpen(true)}
+                            style={{ fontWeight: 500 }}
+                        >
+                            DB: {activeDbDisplayName}
+                        </Button>
+                    </Tooltip>
                     <Segmented
                         value={mode}
                         onChange={(v) => setMode(v as ViewMode)}
@@ -988,7 +1009,7 @@ export function LedgerTable() {
                                 label: (
                                     <Tooltip title="列表模式">
                                         <span style={{ display: "inline-block", verticalAlign: "middle" }}>
-                                            <DatabaseOutlined />
+                                            <UnorderedListOutlined />
                                         </span>
                                     </Tooltip>
                                 ),
@@ -1352,6 +1373,14 @@ export function LedgerTable() {
                 selectType="dir"
                 title="迁移到文件夹..."
                 defaultPath={editing?.source_path ? editing.source_path.substring(0, editing.source_path.lastIndexOf("/")) : undefined}
+            />
+            {/* 数据库管理弹窗 */}
+            <DatabaseManagerModal
+                open={dbModalOpen}
+                onClose={() => setDbModalOpen(false)}
+                onSwitched={() => {
+                    databasesQuery.refetch();
+                }}
             />
         </Space>
     );

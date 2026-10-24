@@ -23,6 +23,11 @@ import type {
   GeoReverseResult,
   GeoSearchResult,
   GeometryKind,
+  DatabaseItem,
+  DatabaseListOut,
+  DatabaseCreateRequest,
+  DatabaseRenameRequest,
+  DatabaseImportServerRequest,
   InputInspectRequest,
   InputInspectResult,
   BatchInferSubmit,
@@ -477,4 +482,19 @@ export const endpoints = {
 
   resetBlackboardNote: (noteId = "default"): Promise<{ ok: boolean; message: string }> =>
     apiDelete(`/blackboard/${encodeURIComponent(noteId)}`),
+
+  // 数据库管理 (多 SQLite 工程库切换与管理)
+  listDatabases: (): Promise<DatabaseListOut> => apiGet("/database/list"),
+  createDatabase: (data: DatabaseCreateRequest): Promise<DatabaseItem> => apiPostJson("/database/create", data),
+  switchDatabase: (name: string): Promise<{ status: string; active_db: string; message: string }> =>
+    apiPostJson("/database/switch", { name }),
+  renameDatabase: (data: DatabaseRenameRequest): Promise<{ status: string; old_name: string; new_name: string; active_db: string }> =>
+    apiPostJson("/database/rename", data),
+  deleteDatabase: (name: string): Promise<{ status: string; deleted: string }> =>
+    apiDelete(`/database/${encodeURIComponent(name)}`),
+  downloadDatabaseUrl: (name: string): string => apiUrl(`/database/download/${encodeURIComponent(name)}`),
+  importDatabaseUpload: (formData: FormData): Promise<{ status: string; name: string; is_active: boolean; message: string }> =>
+    apiPostForm("/database/import/upload", formData),
+  importDatabaseServerPath: (data: DatabaseImportServerRequest): Promise<{ status: string; name: string; is_active: boolean; message: string }> =>
+    apiPostJson("/database/import/server-path", data),
 } as const;

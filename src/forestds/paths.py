@@ -193,5 +193,34 @@ def models_dir() -> Path:
     return subdir("models")
 
 
+_ACTIVE_DB_FILENAME = ".active_db"
+
+
+def active_db_name() -> str:
+    """返回当前激活的 SQLite 数据库文件名 (默认 4estds.sqlite)。"""
+    p = db_dir() / _ACTIVE_DB_FILENAME
+    if p.exists():
+        try:
+            name = p.read_text(encoding="utf-8").strip()
+            if name and (db_dir() / name).is_file():
+                return name
+        except Exception:
+            pass
+    return "4estds.sqlite"
+
+
+def set_active_db_name(name: str) -> str:
+    """设置当前激活的 SQLite 数据库文件名。"""
+    cleaned = Path(name).name
+    if not cleaned.endswith(".sqlite"):
+        cleaned = f"{cleaned}.sqlite"
+    target = db_dir() / cleaned
+    if not target.exists():
+        raise FileNotFoundError(f"数据库文件不存在: {cleaned}")
+    (db_dir() / _ACTIVE_DB_FILENAME).write_text(cleaned, encoding="utf-8")
+    return cleaned
+
+
 def default_db_path() -> Path:
-    return db_dir() / "4estds.sqlite"
+    """返回当前激活的默认 SQLite 数据库文件路径。"""
+    return db_dir() / active_db_name()
