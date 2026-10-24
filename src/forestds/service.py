@@ -45,6 +45,22 @@ def run_inference_job(
     paths.set_run_context(rid, "infer")
     db_url = settings.get("url", None)
 
+    from .cancellation import is_cancelled
+    if is_cancelled(rid):
+        log.info("作业在排队阶段已被用户取消，跳过执行: run_id={}", rid)
+        writer.start_run_log(
+            rid,
+            "infer",
+            model_arch=arch_val,
+            input_path=request.image_path,
+            params=request.model_dump(mode="json"),
+            url=db_url,
+        )
+        writer.finish_run_log(rid, "canceled", error="用户已取消排队", duration_s=0.0, url=db_url)
+        clear_cancel(rid)
+        unlink_cancel(rid)
+        return {}
+
     writer.start_run_log(
         rid,
         "infer",
@@ -77,6 +93,7 @@ def run_inference_job(
             dem_default=request.dem_default,
             draw_box=request.draw_box,
             export_fmt=request.export_fmt,
+            tiff_id=request.tiff_id,
         )
         if request.publish:
             try:
@@ -85,7 +102,7 @@ def run_inference_job(
                 log.warning("发布失败，结果已入库但未激活: run_id={} {}", rid, promote_err)
         return res
     except JobCancelled as exc:
-        writer.finish_run_log(rid, "failed", error=str(exc), duration_s=time.time() - t0, url=db_url)
+        writer.finish_run_log(rid, "canceled", error=str(exc), duration_s=time.time() - t0, url=db_url)
         log.warning("推理作业被用户终止: run_id={} {}", rid, exc)
         raise InferenceError(str(exc), run_id=rid, cause=exc) from exc
     except Exception as exc:

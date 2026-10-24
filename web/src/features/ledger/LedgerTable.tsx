@@ -1656,6 +1656,7 @@ function taskInferPath(row: AssetRow): string {
     if (row.source_path) query.set("input_path", row.source_path);
     if (row.tract_id) query.set("tract_id", row.tract_id);
     if (row.phase_id) query.set("phase_id", row.phase_id);
+    if (row.tiff_id) query.set("tiff_id", row.tiff_id);
     const suffix = query.toString();
     return suffix ? `/tasks?${suffix}` : "/tasks";
 }

@@ -111,13 +111,15 @@ export function UploadForm({
         const nextInputPath = searchParams.get("input_path")?.trim() || "";
         const nextTractId = searchParams.get("tract_id")?.trim() || "";
         const nextPhaseId = searchParams.get("phase_id")?.trim() || "";
+        const nextTiffId = searchParams.get("tiff_id")?.trim() || "";
         const nextTaskType = searchParams.get("task_type")?.trim();
 
-        if (nextInputPath || nextTractId || nextPhaseId || nextTaskType) {
+        if (nextInputPath || nextTractId || nextPhaseId || nextTiffId || nextTaskType) {
             patchDraft({
                 ...(nextInputPath ? { inputPath: normalizeUserPath(nextInputPath) } : {}),
                 ...(nextTractId ? { tractId: nextTractId } : {}),
                 ...(nextPhaseId ? { phaseId: nextPhaseId } : {}),
+                ...(nextTiffId ? { tiffId: nextTiffId } : {}),
                 ...(nextTaskType === "fast" || nextTaskType === "fine" ? { taskType: nextTaskType } : {}),
             });
         }
@@ -181,6 +183,7 @@ export function UploadForm({
             dem: draft.demOpen && draft.dem.trim() ? draft.dem.trim() : undefined,
             las: draft.lasOpen && draft.las.trim() ? draft.las.trim() : undefined,
             export_fmt: draft.exportFmt,
+            tiff_id: draft.tiffId?.trim() || undefined,
         };
         const tractId = draft.tractId.trim() || undefined;
 
@@ -442,6 +445,7 @@ export function UploadForm({
             <div className="task-form__section task-form__section--aux">
                 <OptionalPath
                     title="DSM"
+                    tooltip='使用DSM前, 请确保TIFF状态为"COG / OVR", 否则运行将非常耗时.'
                     open={draft.dsmOpen}
                     value={draft.dsm}
                     onOpen={(open) => patchDraft({ dsmOpen: open })}
@@ -464,6 +468,7 @@ export function UploadForm({
                 />
                 <OptionalPath
                     title="LAS"
+                    tooltip='使用LAS前, 请确保TIFF状态为"COG / OVR", 否则基于DOM的绘图将非常耗时.'
                     open={draft.lasOpen}
                     value={draft.las}
                     onOpen={(open) => patchDraft({ lasOpen: open })}
@@ -541,6 +546,7 @@ function OptionalPath({
     onChange,
     disabled,
     onSelectClick,
+    tooltip,
 }: {
     title: string;
     open: boolean;
@@ -549,6 +555,7 @@ function OptionalPath({
     onChange: (value: string) => void;
     disabled?: boolean;
     onSelectClick: () => void;
+    tooltip?: React.ReactNode;
 }) {
     return (
         <div className={open ? "task-optional task-optional--open" : "task-optional"}>
@@ -561,6 +568,19 @@ function OptionalPath({
                 >
                     {open ? <DownOutlined /> : <RightOutlined />}
                     <span>{title}</span>
+                    {tooltip ? (
+                        <Tooltip title={tooltip}>
+                            <InfoCircleOutlined
+                                style={{
+                                    marginLeft: 4,
+                                    fontSize: 12,
+                                    color: "var(--ant-color-text-secondary, #8c8c8c)",
+                                    cursor: "help",
+                                }}
+                                onClick={(e) => e.stopPropagation()}
+                            />
+                        </Tooltip>
+                    ) : null}
                 </button>
                 {open ? (
                     <CompactPathInput

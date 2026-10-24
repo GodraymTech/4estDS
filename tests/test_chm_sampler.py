@@ -201,7 +201,75 @@ class TestCHMSampler(unittest.TestCase):
         # 树冠内部 (4, 4) 孔洞应被弥合，有效像元数应从 8 恢复为 9 (且不包含截断的竹竿)
         self.assertEqual(res["crown_area_px_real"], 9.0)
 
+    def test_estimate_ground_dem_from_dsm(self):
+        from forestds.fusion.chm import estimate_ground_dem_from_dsm
+        # 构造一个 50x50 地面海拔为 20.0m 的 DSM，中心有一棵高 4.0m 的树 (高程 24.0m)
+        dsm = np.full((50, 50), 20.0, dtype=np.float32)
+        dsm[22:28, 22:28] = 24.0
+        
+        dem_est = estimate_ground_dem_from_dsm(dsm, pixel_size_m=0.1, filter_radius_m=2.0)
+        chm = np.maximum(0.0, dsm - dem_est)
+        
+        # 地表基准高程应在 20.0m 附近
+        self.assertAlmostEqual(float(np.nanmean(dem_est)), 20.0, delta=0.5)
+        # CHM 算出的树高应该接近 4.0m，且平地树高应接近 0.0m
+        self.assertAlmostEqual(float(np.nanmax(chm)), 4.0, delta=0.5)
+        self.assertAlmostEqual(float(chm[5, 5]), 0.0, delta=0.5)
+
+    def test_estimate_ground_dem_sinkhole_resilience(self):
+        from forestds.fusion.chm import estimate_ground_dem_from_dsm
+        # 构造 DSM：地面 12.0m，中心有一棵 3.0m 的树 (15.0m)，角上有摄影测量水面负值深坑 (-80.0m)
+        dsm = np.full((60, 60), 12.0, dtype=np.float32)
+        dsm[25:35, 25:35] = 15.0
+        dsm[0:15, 0:15] = -80.0  # 假深坑
+        
+        dem_est = estimate_ground_dem_from_dsm(dsm, pixel_size_m=0.1, filter_radius_m=2.0)
+        chm = np.maximum(0.0, dsm - dem_est)
+        
+        # 树所在区域的地面基准不应被 -80m 拖垮，树高计算仍应接近 3.0m
+        tree_chm = chm[28:32, 28:32]
+        self.assertAlmostEqual(float(np.nanmax(tree_chm)), 3.0, delta=0.8)
+    def test_estimate_ground_dem_large_scale_water_pit(self):
+        from forestds.fusion.chm import estimate_ground_dem_from_dsm
+        # 模拟海面大场景航测：陆地红树林 11.5m，单木 13.5m (高2m)
+        # 近半数面积 (40%) 是水域，大疆智图失配产生 -95m 的海量负值深坑
+        dsm = np.full((100, 100), 11.5, dtype=np.float32)
+        dsm[40:60, 40:60] = 13.5  # 林冠高出 2m
+        dsm[:40, :] = -95.0       # 40% 面积的大型水域负值深坑
+
+        dem_est = estimate_ground_dem_from_dsm(dsm, pixel_size_m=0.2, filter_radius_m=5.0)
+        chm = np.maximum(0.0, dsm - dem_est)
+
+        # 树木区域的树高应当被准确估算为 2.0m (允许 0.3m 误差)
+        tree_chm = chm[45:55, 45:55]
+        self.assertAlmostEqual(float(np.nanmax(tree_chm)), 2.0, delta=0.3)
+        # 地面估计值应精准锚定在 11.5m 左右，绝不可塌陷至负数
+        self.assertGreater(float(np.nanmean(dem_est[40:60, 40:60])), 10.5)
+
+    def test_dsm_only_local_adaptive_ground_reference(self):
+        # 验证方案 A：单独 DSM 模式下，单木检测框局部自适应基准算法
+        # 构造 DSM：地面 12.0m，一棵 1.1m 的单木 (13.1m)，周围有水面深坑 -90m
+        dsm = np.full((80, 80), 12.0, dtype=np.float32)
+        # 单木框在 (30, 30) 到 (50, 50)，树冠顶在中间 13.1m
+        dsm[35:45, 35:45] = 13.1
+        # 外部远端水面深坑 -90m
+        dsm[:20, :] = -90.0
+
+        sampler = CHMSampler(
+            chm=dsm,
+            source_name="dsm_only",
+            dsm=dsm,
+            chm_threshold=0.1,
+            find_real_canopy=True,
+        )
+        det = Detection(x1=30, y1=30, x2=50, y2=50, score=0.9, label="tree")
+        res = sampler.metrics_for_detection(det)
+
+        # 树高应当极其精准地等于 1.1m (13.1 - 12.0)
+        self.assertAlmostEqual(res["height"], 1.1, delta=0.05)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

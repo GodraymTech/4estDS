@@ -174,6 +174,7 @@ export interface BatchInferItem {
   dem?: string;
   las?: string;
   export_fmt?: string;
+  tiff_id?: string;
 }
 
 // 提交推理作业的请求体(对应 schemas.BatchInferSubmit)。

@@ -435,6 +435,7 @@ def ensure_tract(
     crs_wkt: str | None = None,
     image_path: str | None = None,
     boundary_geom: str | None = None,
+    tiff_id: str | None = None,
 ) -> str:
     """幂等获取/创建地块、地块时相和可选 TIFF，返回用户可见 tract_id。"""
     phase_id = _normalize_phase_id(phase_id)
@@ -539,13 +540,47 @@ def ensure_tract(
             crs_wkt=crs_wkt,
         )
         if tiff_meta:
-            existing = conn.execute(
-                "SELECT path_versions, multisource_path_versions FROM tiffs WHERE tiff_id=? AND phase_id=?",
-                (tiff_meta["tiff_id"], phase_id),
-            ).fetchone()
+            existing = None
+            # 1. 显式指定的 tiff_id 优先级最高
+            if tiff_id:
+                existing = conn.execute(
+                    "SELECT tiff_id, file_name, path_versions, multisource_path_versions "
+                    "FROM tiffs WHERE tiff_id=? AND phase_id=?",
+                    (tiff_id, phase_id),
+                ).fetchone()
+
+            # 2. 匹配已有记录中的 path_versions（支持转码后的 COG 路径、历史源路径匹配）
+            if not existing and image_path:
+                norm_p = str(Path(image_path).expanduser().resolve())
+                existing = conn.execute(
+                    "SELECT tiff_id, file_name, path_versions, multisource_path_versions "
+                    "FROM tiffs WHERE tract_phase_pk=? AND (path_versions LIKE ? OR path_versions LIKE ?)",
+                    (tract_phase_pk, f"%{image_path}%", f"%{norm_p}%"),
+                ).fetchone()
+
+            # 3. 按算出的哈希查找
+            if not existing:
+                existing = conn.execute(
+                    "SELECT tiff_id, file_name, path_versions, multisource_path_versions "
+                    "FROM tiffs WHERE tiff_id=? AND phase_id=?",
+                    (tiff_meta["tiff_id"], phase_id),
+                ).fetchone()
+
+            # 4. 按空间足迹判断是否属于同一张影像在当前地块时相下的不同格式
+            if not existing and tiff_meta.get("footprint_bbox"):
+                existing = conn.execute(
+                    "SELECT tiff_id, file_name, path_versions, multisource_path_versions "
+                    "FROM tiffs WHERE tract_phase_pk=? AND footprint_bbox=?",
+                    (tract_phase_pk, tiff_meta["footprint_bbox"]),
+                ).fetchone()
+
             if existing:
+                tiff_meta["tiff_id"] = existing["tiff_id"]
+                if existing["file_name"]:
+                    tiff_meta["file_name"] = existing["file_name"]
                 tiff_meta["path_versions"] = _merge_path_version(existing["path_versions"], image_path)
                 tiff_meta["multisource_path_versions"] = existing["multisource_path_versions"] or "{}"
+
             conn.execute(
                 "INSERT INTO tiffs "
                 "(tiff_id, phase_id, tract_phase_pk, file_name, path_versions, multisource_path_versions, "
@@ -554,7 +589,9 @@ def ensure_tract(
                 " band_count, dtype, nodata, inference_status, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(tiff_id, phase_id) DO UPDATE SET "
-                " tract_phase_pk=excluded.tract_phase_pk, file_name=excluded.file_name, path_versions=excluded.path_versions, "
+                " tract_phase_pk=excluded.tract_phase_pk, "
+                " file_name=COALESCE(tiffs.file_name, excluded.file_name), "
+                " path_versions=excluded.path_versions, "
                 " multisource_path_versions=excluded.multisource_path_versions, tiff_type=excluded.tiff_type, "
                 " footprint_geom=excluded.footprint_geom, footprint_bbox=excluded.footprint_bbox, "
                 " center_geom=excluded.center_geom, crs_epsg=excluded.crs_epsg, crs_wkt=excluded.crs_wkt, "
@@ -695,6 +732,7 @@ def _resolve_context(
     *,
     phase_id: str | None = None,
     image_path: str | None = None,
+    tiff_id: str | None = None,
 ) -> tuple[str, str, str | None]:
     normalized_phase = _normalize_phase_id(phase_id)
     row = None
@@ -710,13 +748,17 @@ def _resolve_context(
         ).fetchone()
     if row is None:
         fallback_phase = normalized_phase if normalized_phase != "00000000" else _today_key()
-        ensure_tract(fallback_phase, tract_id, image_path=image_path)
+        ensure_tract(fallback_phase, tract_id, image_path=image_path, tiff_id=tiff_id)
         row = conn.execute(
             "SELECT tract_phase_pk, phase_id FROM tract_phases WHERE tract_id=? AND phase_id=?",
             (tract_id, fallback_phase),
         ).fetchone()
     if row is None:
         raise ValueError(f"无法解析地块时相: tract_id={tract_id} phase_id={phase_id}")
+
+    if tiff_id:
+        return row["tract_phase_pk"], row["phase_id"], tiff_id
+
     tiff_row = None
     if image_path:
         image_name = Path(image_path).name
@@ -752,6 +794,7 @@ def write_observations(
     transform=None,
     crs=None,
     phase_id: str | None = None,
+    tiff_id: str | None = None,
 ) -> int:
     """将一次 run 的全图检测写入 tree_observations。返回写入条数。"""
     from ..geo import resolve_geo
@@ -770,7 +813,7 @@ def write_observations(
     n = 0
     try:
         tract_phase_pk, resolved_phase_id, tiff_id = _resolve_context(
-            conn, tract_id, phase_id=phase_id, image_path=image_path
+            conn, tract_id, phase_id=phase_id, image_path=image_path, tiff_id=tiff_id
         )
         _ensure_run_exists(conn, run_id)
         conn.execute(

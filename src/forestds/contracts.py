@@ -55,7 +55,7 @@ class InferenceRequest(BaseModel):
     (对象存储场景下由 API/Worker 负责下载到共享卷后再传入)。
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     image_path: str = Field(..., description="输入影像本地路径 (TIFF/PNG/JPG)")
     arch: Optional[str] = Field(None, description="模型架构，默认读配置 detect.arch")
@@ -72,6 +72,7 @@ class InferenceRequest(BaseModel):
     dem_default: Optional[float] = Field(None, description="单独 DSM 模式默认背景高程")
     draw_box: Optional[bool] = Field(None, description="是否绘制检测框，缺省读配置")
     export_fmt: Optional[ExportFormat] = Field(None, description="推理后自动导出的 GIS 格式")
+    tiff_id: Optional[str] = Field(None, description="绑定的 TIFF 资产 ID (可选)")
     publish: bool = Field(
         False,
         description="成功后是否 promote_run 发布为地块正式版本(统一规范单木)。CLI 默认 False，服务端默认置 True。",
@@ -83,6 +84,7 @@ class InferenceRequest(BaseModel):
             "task_type": self.task_type,
             "phase_id": self.phase_id,
             "tract_id": self.tract_id,
+            "tiff_id": self.tiff_id,
             "tile_size": self.tile_size,
             "overlap_rate": self.overlap_rate,
             "chm": self.chm,

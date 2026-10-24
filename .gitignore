@@ -40,6 +40,7 @@ htmlcov/
 
 
 yolo26n.pt
+docs/实践应用报告.docx
 
 # Tauri 桌面壳(Rust 构建产物 / 生成物)
 web/src-tauri/target/

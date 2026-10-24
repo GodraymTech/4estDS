@@ -55,43 +55,60 @@ def draw_dsm_main(
         log.error("地理包含性检查失败: {}", e)
         return 1
 
-    # 2. 载入原始 DOM 的地理坐标系参数与 RGB 彩色矩阵
+    # 2. 载入原始 DOM 的地理坐标系参数与 RGB 彩色矩阵（利用金字塔快速读图）
     t0 = time.time()
     log.info("[步骤 2/7] 正在载入正射影像 DOM 并读取地理参数...")
     try:
+        from rasterio.transform import Affine
+
         with rasterio.open(image_path) as src_dom:
-            dom_width = src_dom.width
-            dom_height = src_dom.height
-            dom_transform = src_dom.transform
+            orig_w = src_dom.width
+            orig_h = src_dom.height
+            dom_transform_orig = src_dom.transform
             dom_crs = src_dom.crs
-            dom_rgb_raw = np.transpose(src_dom.read()[:3, :, :], (1, 2, 0)).astype(np.uint8)
+            total_orig_pixels = orig_w * orig_h
+
+            count_val = getattr(src_dom, "count", 3)
+            try:
+                count_val = int(count_val)
+            except (TypeError, ValueError):
+                count_val = 3
+            read_bands = [1, 2, 3] if count_val >= 3 else [1] * max(1, min(3, count_val))
+
+            if total_orig_pixels > MAX_PIXELS:
+                scale = np.sqrt(MAX_PIXELS / total_orig_pixels)
+                dom_width = int(round(orig_w * scale))
+                dom_height = int(round(orig_h * scale))
+                log.info(
+                    "图像像素 {} 超过限额 {}，触发金字塔/抽样快速读图直读至 {}x{}...",
+                    total_orig_pixels, MAX_PIXELS, dom_width, dom_height,
+                )
+                raw_data = src_dom.read(
+                    read_bands,
+                    out_shape=(len(read_bands), dom_height, dom_width),
+                    resampling=Resampling.bilinear,
+                )
+                if raw_data.shape[0] == 1:
+                    raw_data = np.repeat(raw_data, 3, axis=0)
+                dom_rgb_raw = np.transpose(raw_data[:3, :, :], (1, 2, 0)).astype(np.uint8)
+
+                scale_x = orig_w / float(dom_width)
+                scale_y = orig_h / float(dom_height)
+                dom_transform = dom_transform_orig * Affine.scale(scale_x, scale_y)
+            else:
+                dom_width = orig_w
+                dom_height = orig_h
+                dom_transform = dom_transform_orig
+                raw_data = src_dom.read(read_bands)
+                if raw_data.shape[0] == 1:
+                    raw_data = np.repeat(raw_data, 3, axis=0)
+                dom_rgb_raw = np.transpose(raw_data[:3, :, :], (1, 2, 0)).astype(np.uint8)
+
+        total_pixels = dom_width * dom_height
         log.info("成功载入 DOM ({}x{})，耗时 {:.2f}s", dom_width, dom_height, time.time() - t0)
     except Exception as e:
         log.error("读取 DOM 失败: {}", e)
         return 1
-
-    total_pixels = dom_width * dom_height
-
-    # 🔴 关键安全控制：若原始图像像素超出 2500 万限制，立刻在重投影前进行自适应下采样！
-    # 彻底杜绝 7 亿像素下 reproject 分配 3GB 内存造成的 Segfault 崩溃
-    if total_pixels > MAX_PIXELS:
-        t0 = time.time()
-        scale = np.sqrt(MAX_PIXELS / total_pixels)
-        new_w = int(round(dom_width * scale))
-        new_h = int(round(dom_height * scale))
-        log.info("图像像素 {} 超过限额 {}，执行重投影前置下采样至 {}x{} 以防内存溢出(Segfault/OOM)...",
-                 total_pixels, MAX_PIXELS, new_w, new_h)
-                 
-        img_pil = Image.fromarray(dom_rgb_raw)
-        dom_rgb_raw = np.array(img_pil.resize((new_w, new_h), resample=Image.BILINEAR))
-        
-        from rasterio.transform import Affine
-        dom_transform = dom_transform * Affine.scale(1.0 / scale, 1.0 / scale)
-        
-        dom_width = new_w
-        dom_height = new_h
-        total_pixels = dom_width * dom_height
-        log.info("前置自适应下采样与地理变换矩阵调整完成，耗时 {:.2f}s", time.time() - t0)
 
     # 3. 空间重投影对齐 DSM (内存安全级)
     t0 = time.time()
@@ -149,28 +166,19 @@ def draw_dsm_main(
     t0 = time.time()
     if dem_aligned is not None:
         log.info("[步骤 5/7] 使用 DSM - DEM 直接像素差分计算相对高程 CHM (无平滑)...")
-        dsm_filled = dsm_aligned.copy()
-        dsm_filled[np.isnan(dsm_filled)] = 0.0
-        dem_filled = dem_aligned.copy()
-        dem_filled[np.isnan(dem_filled)] = 0.0
+        dsm_filled = np.nan_to_num(dsm_aligned, nan=0.0)
+        dem_filled = np.nan_to_num(dem_aligned, nan=0.0)
         chm = np.maximum(0.0, dsm_filled - dem_filled)
     else:
-        log.info("[步骤 5/7] 采用形态学最小滤波器估计背景 DEM 并差分计算 CHM...")
+        log.info("[步骤 5/7] 采用自适应低频金字塔地表高程估计提取背景 DEM 并差分计算 CHM...")
+        from ..fusion.chm import estimate_ground_dem_from_dsm
         pixel_size = abs(dom_transform.a)
         if pixel_size < 0.005:
             pixel_size = pixel_size * 110000.0
-            
-        bg_win = int(round(20.0 / pixel_size))
-        if bg_win % 2 == 0:
-            bg_win += 1
-        bg_win = max(5, bg_win)
-        
-        dsm_filled = dsm_aligned.copy()
-        dsm_filled[np.isnan(dsm_filled)] = np.nanmean(dsm_filled) if not np.all(np.isnan(dsm_filled)) else 0.0
-        
-        smoothed = gaussian_filter(dsm_filled, sigma=max(1.0, 0.5 / pixel_size))
-        dem_est = minimum_filter(smoothed, size=bg_win)
-        chm = np.maximum(0.0, dsm_filled - dem_est)
+        dem_est = estimate_ground_dem_from_dsm(dsm_aligned, pixel_size_m=pixel_size, filter_radius_m=20.0)
+        dsm_filled = np.nan_to_num(dsm_aligned, nan=0.0)
+        dem_filled = np.nan_to_num(dem_est, nan=0.0)
+        chm = np.maximum(0.0, dsm_filled - dem_filled)
 
     chm[np.isnan(chm)] = 0.0
     # 限制最大有效高度 (避免极高电塔等杂物影响)

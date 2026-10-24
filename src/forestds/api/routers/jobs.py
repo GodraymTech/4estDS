@@ -278,6 +278,7 @@ def submit_batch(
                 dem=_resolve_aux_path(item.dem, f"{label} DEM"),
                 las=_resolve_aux_path(item.las, f"{label} LAS"),
                 export_fmt=item.export_fmt,
+                tiff_id=item.tiff_id,
                 publish=True,
             )
         )
@@ -319,6 +320,9 @@ def get_job(job_id: str, db_url: str | None = Depends(get_db_url)) -> JobStatusO
 
     run = reader.get_run(job_id, url=db_url)
     if run is None:
+        from ...cancellation import is_cancelled
+        if is_cancelled(job_id):
+            return JobStatusOut(job_id=job_id, status=JobStatus.canceled, error="用户已取消排队")
         # 已入队但 Worker 尚未 start_run_log。
         return JobStatusOut(job_id=job_id, status=JobStatus.queued)
 
@@ -377,21 +381,33 @@ def cancel_job(job_id: str, db_url: str | None = Depends(get_db_url)) -> CancelJ
     request_cancel(job_id)
     run = reader.get_run(job_id, url=db_url)
     if run is None:
-        return CancelJobOut(job_id=job_id, status=JobStatus.queued, message="已标记取消，若作业尚在队列中将不会继续执行")
+        if len(job_id) == 6:
+            try:
+                writer.start_run_log(job_id, "infer", input_path="", url=db_url)
+                writer.finish_run_log(
+                    job_id,
+                    "canceled",
+                    url=db_url,
+                    duration_s=0.0,
+                    error="用户已取消排队",
+                )
+            except Exception:
+                pass
+        return CancelJobOut(job_id=job_id, status=JobStatus.canceled, message="已取消排队")
 
     status_val = _job_status(run.get("status"))
-    if status_val in (JobStatus.succeeded, JobStatus.failed):
+    if status_val in (JobStatus.succeeded, JobStatus.failed, JobStatus.canceled):
         return CancelJobOut(job_id=job_id, status=status_val, message="作业已结束")
 
     writer.finish_run_log(
         job_id,
-        "failed",
+        "canceled",
         url=db_url,
         metrics=_metrics_from_run(run),
         duration_s=run.get("duration_s"),
         error="用户请求终止推理作业",
     )
-    return CancelJobOut(job_id=job_id, status=JobStatus.failed, message="已请求终止，worker 将在最近检查点停止")
+    return CancelJobOut(job_id=job_id, status=JobStatus.canceled, message="已取消作业")
 
 
 def _cancel_all_jobs(db_url: str | None, *, force_finalize: bool = False) -> CancelAllJobsOut:

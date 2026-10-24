@@ -38,6 +38,7 @@ class BatchInferItem(BaseModel):
     dem: Optional[str] = None
     las: Optional[str] = None
     export_fmt: Optional[ExportFormat] = None
+    tiff_id: Optional[str] = Field(None, description="绑定的 TIFF 资产 ID (可选)")
 
 
 class BatchInferSubmit(BaseModel):

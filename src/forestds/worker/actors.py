@@ -39,6 +39,7 @@ REVIEW_GPU_QUEUE = os.environ.get("forestds_REVIEW_GPU_QUEUE", "review_gpu")
 _INFER_TIME_LIMIT_MS = int(os.environ.get("forestds_INFER_TIME_LIMIT_MS", str(24 * 60 * 60 * 1000)))
 
 import gc
+import sys
 import time
 
 _MODEL_TTL_SECONDS = int(os.environ.get("forestds_MODEL_TTL_SECONDS", "300"))
@@ -49,8 +50,20 @@ _detector_cache: dict[str, dict[str, Any]] = {}
 _review_adapter_cache: dict[str, dict[str, Any]] = {}
 
 
+def _trim_system_memory() -> None:
+    """触发 Python 垃圾回收并强制 glibc 将释放的堆内存归还给 Linux 操作系统。"""
+    try:
+        gc.collect()
+        if sys.platform.startswith("linux"):
+            import ctypes
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim(0)
+    except Exception:
+        pass
+
+
 def _cleanup_cuda_cache() -> None:
-    """清理 PyTorch CUDA 显存缓存池，将临时激活张量归还给显存驱动。"""
+    """清理 PyTorch CUDA 显存缓存池，并将堆内存碎片归还给操作系统。"""
     try:
         import torch
         if torch.cuda.is_available():
@@ -58,6 +71,7 @@ def _cleanup_cuda_cache() -> None:
             torch.cuda.ipc_collect()
     except (ImportError, Exception):
         pass
+    _trim_system_memory()
 
 
 def _evict_idle_models(ttl_seconds: int = _MODEL_TTL_SECONDS) -> None:
@@ -319,63 +333,66 @@ def review_full_actor(session_id: str, attempt_id: str, db_url: str | None = Non
 @dramatiq.actor(queue_name=GPU_QUEUE, max_retries=0, time_limit=_INFER_TIME_LIMIT_MS)
 def convert_cog_actor(input_path: str, db_url: str | None = None) -> None:
     """耗时转 COG 任务(后台异步队列处理)。"""
-    from pathlib import Path
-    from ..db.schema import get_db_connection
-    from ..db.writer import _compute_tiff_metadata
-    from ..preprocess.cog import TIFF_COG, calculate_exact_effective_ratio, prepared_cog_path
+    try:
+        from pathlib import Path
+        from ..db.schema import get_db_connection
+        from ..db.writer import _compute_tiff_metadata
+        from ..preprocess.cog import TIFF_COG, calculate_exact_effective_ratio, prepared_cog_path
 
-    path = Path(input_path).expanduser()
-    if not path.is_file():
-        log.error("转 COG 异步任务失败: 文件不存在 {}", path)
-        return
+        path = Path(input_path).expanduser()
+        if not path.is_file():
+            log.error("转 COG 异步任务失败: 文件不存在 {}", path)
+            return
 
-    cog_path, prepared_type = prepared_cog_path(path, force=True)
-    if prepared_type == TIFF_COG:
-        exact_ratio = calculate_exact_effective_ratio(cog_path)
-        tiff_meta = _compute_tiff_metadata(cog_path, phase_id="00000000", tract_phase_pk="dummy")
-        if tiff_meta:
-            exact_effective_area = None
-            if tiff_meta.get("footprint_area_hm2") is not None:
-                exact_effective_area = round(tiff_meta["footprint_area_hm2"] * exact_ratio, 4)
+        cog_path, prepared_type = prepared_cog_path(path, force=True)
+        if prepared_type == TIFF_COG:
+            exact_ratio = calculate_exact_effective_ratio(cog_path)
+            tiff_meta = _compute_tiff_metadata(cog_path, phase_id="00000000", tract_phase_pk="dummy")
+            if tiff_meta:
+                exact_effective_area = None
+                if tiff_meta.get("footprint_area_hm2") is not None:
+                    exact_effective_area = round(tiff_meta["footprint_area_hm2"] * exact_ratio, 4)
 
-            conn = get_db_connection(db_url)
-            try:
-                conn.execute(
-                    """
-                    UPDATE tiffs
-                    SET tiff_type = ?,
-                        file_path = ?,
-                        pixel_width = ?,
-                        pixel_height = ?,
-                        bands = ?,
-                        crs_wkt = ?,
-                        bounds_wgs84 = ?,
-                        boundary_geom = ?,
-                        boundary_geom_cent = ?,
-                        footprint_area_hm2 = ?,
-                        effective_area_hm2 = COALESCE(?, effective_area_hm2),
-                        updated_at = datetime('now')
-                    WHERE file_path = ? OR file_path = ?
-                    """,
-                    (
-                        "COG",
-                        str(cog_path),
-                        tiff_meta["pixel_width"],
-                        tiff_meta["pixel_height"],
-                        tiff_meta["bands"],
-                        tiff_meta["crs_wkt"],
-                        tiff_meta["bounds_wgs84"],
-                        tiff_meta["boundary_geom"],
-                        tiff_meta["boundary_geom_cent"],
-                        tiff_meta["footprint_area_hm2"],
-                        exact_effective_area,
-                        str(path),
-                        str(cog_path),
-                    ),
-                )
-                conn.commit()
-            except Exception as e:
-                log.warning("异步转 COG 后更新数据库失败: {}", e)
-            finally:
-                conn.close()
-    log.info("异步转 COG 任务完成: path={} -> cog={}", path, cog_path)
+                conn = get_db_connection(db_url)
+                try:
+                    conn.execute(
+                        """
+                        UPDATE tiffs
+                        SET tiff_type = ?,
+                            file_path = ?,
+                            pixel_width = ?,
+                            pixel_height = ?,
+                            bands = ?,
+                            crs_wkt = ?,
+                            bounds_wgs84 = ?,
+                            boundary_geom = ?,
+                            boundary_geom_cent = ?,
+                            footprint_area_hm2 = ?,
+                            effective_area_hm2 = COALESCE(?, effective_area_hm2),
+                            updated_at = datetime('now')
+                        WHERE file_path = ? OR file_path = ?
+                        """,
+                        (
+                            "COG",
+                            str(cog_path),
+                            tiff_meta["pixel_width"],
+                            tiff_meta["pixel_height"],
+                            tiff_meta["bands"],
+                            tiff_meta["crs_wkt"],
+                            tiff_meta["bounds_wgs84"],
+                            tiff_meta["boundary_geom"],
+                            tiff_meta["boundary_geom_cent"],
+                            tiff_meta["footprint_area_hm2"],
+                            exact_effective_area,
+                            str(path),
+                            str(cog_path),
+                        ),
+                    )
+                    conn.commit()
+                except Exception as e:
+                    log.warning("异步转 COG 后更新数据库失败: {}", e)
+                finally:
+                    conn.close()
+        log.info("异步转 COG 任务完成: path={} -> cog={}", path, cog_path)
+    finally:
+        _trim_system_memory()

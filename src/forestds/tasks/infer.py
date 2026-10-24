@@ -41,6 +41,7 @@ def run_infer_pipeline(
     draw_box: bool | None = None,
     export_fmt: str | None = None,
     detector=None,
+    tiff_id: str | None = None,
 ) -> dict:
     """单图推理完整流水线。
 
@@ -253,6 +254,7 @@ def run_infer_pipeline(
         crs_epsg=geo.get("crs_epsg"),
         crs_wkt=geo.get("crs_wkt"),
         image_path=image_path,
+        tiff_id=tiff_id,
     )
 
     # ── 4. 高程融合树高（可选）────────────────────────────────────────────────
@@ -332,6 +334,7 @@ def run_infer_pipeline(
         slice_size=result.meta.get("tile_size"),
         image_path=image_path, transform=transform_obj, crs=crs_obj,
         phase_id=final_phase_id,
+        tiff_id=tiff_id,
     )
 
     # ── 6. 可视化绘图（可选）──────────────────────────────────────────────────

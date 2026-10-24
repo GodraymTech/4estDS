@@ -26,6 +26,7 @@ export interface FormDraft {
   taskType: "fast" | "fine";
   tractId: string;
   phaseId: string;
+  tiffId?: string;
   tileSize: number | null;
   overlapPercent: number | null;
   exportFmt: string;
@@ -58,6 +59,7 @@ export const EMPTY_DRAFT: FormDraft = {
   taskType: initialTaskType,
   tractId: "",
   phaseId: "",
+  tiffId: "",
   tileSize: null,
   overlapPercent: null,
   exportFmt: "shp",

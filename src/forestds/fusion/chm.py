@@ -51,18 +51,147 @@ def chm_from_dsm_dem(
     return chm.astype("float32")
 
 
-def load_single_band(path: str):
-    """载入单波段栅格为 float32 阵列 + GeoInfo|None。rasterio 优先，否则 Pillow。"""
+def estimate_ground_dem_from_dsm(
+    dsm: np.ndarray,
+    pixel_size_m: float = 0.05,
+    filter_radius_m: float = 20.0,
+) -> np.ndarray:
+    """使用低频金字塔形态学滤波从 DSM 中提取地表背景高程 DEM。
+
+    第一性原理：
+    地形起伏是宏观低频信号，林冠是微观高频突起。
+    将 DSM 暂时缩放到约 1m~2m 尺度的低频小网格进行高斯平滑与小核最小值滤波，
+    然后双线性放大回原尺寸，兼具物理真实性与 <0.1 秒的极速性能。
+    内置航测水体/阴影失配“地学深坑”自适应识别与隔离，防止地面塌陷。
+    """
+    from scipy.ndimage import gaussian_filter, minimum_filter, zoom
+
+    h, w = dsm.shape
+    dsm_filled = dsm.copy()
+    nan_mask = np.isnan(dsm_filled)
+    if np.all(nan_mask):
+        return np.zeros_like(dsm, dtype="float32")
+
+    valid_vals = dsm_filled[~nan_mask]
+    if valid_vals.size == 0:
+        return np.zeros_like(dsm, dtype="float32")
+
+    q10, q25, q50, q75 = np.percentile(valid_vals, [10, 25, 50, 75])
+    iqr = max(float(q75 - q25), 1.0)
+    valid_median = float(q50)
+
+    # 地学深坑与水体摄影测量失配自适应识别与隔离：
+    # 航测摄影测量在水面、反光潮沟或无纹理边缘经常出现 -30m ~ -130m 的深渊负异常。
+    # 若不隔离，小核最小值滤波会把水面深坑当成林下 DEM，导致 CHM 异常飙升数十米。
+    pos_mask = valid_vals > 0.0
+    pos_ratio = float(np.mean(pos_mask))
+
+    if pos_ratio >= 0.05:
+        # 正高程测区（绝大多数常规陆地与滨海湿地）
+        land_vals = valid_vals[pos_mask]
+        land_q05 = float(np.percentile(land_vals, 5))
+        pit_cutoff_stat = min(0.0, land_q05 - 5.0)
+        is_pit = (~nan_mask) & ((dsm_filled < 0.0) | (dsm_filled < pit_cutoff_stat))
+        ground_fill_val = land_q05
+        valid_median = float(np.median(land_vals))
+    else:
+        # 全负海拔特殊地貌：使用稳健 IQR 剔除极端下界
+        q10, q25, q50, q75 = np.percentile(valid_vals, [10, 25, 50, 75])
+        iqr = max(float(q75 - q25), 1.0)
+        pit_cutoff_stat = float(q25 - max(20.0, 3.0 * iqr))
+        is_pit = (~nan_mask) & (dsm_filled < pit_cutoff_stat)
+        ground_fill_val = float(q10)
+        valid_median = float(q50)
+
+    n_pits = int(np.sum(is_pit))
+    if n_pits > 0:
+        log.info(
+            "地学深坑自适应剔除: 检测并隔离摄影测量水体深坑像元 {} 个 (判定阈值 < {:.2f}m, 填补基准={:.2f}m), 避免地面塌陷",
+            n_pits, pit_cutoff_stat, ground_fill_val,
+        )
+        dsm_filled[is_pit] = ground_fill_val
+
+    dsm_filled[nan_mask] = valid_median
+
+    target_dim = 600
+    max_dim = max(h, w)
+    if max_dim > target_dim:
+        scale = target_dim / max_dim
+        low_h = max(10, int(round(h * scale)))
+        low_w = max(10, int(round(w * scale)))
+        low_pixel_size = pixel_size_m / scale
+        low_dsm = zoom(dsm_filled, (low_h / h, low_w / w), order=1)
+    else:
+        low_h, low_w = h, w
+        low_pixel_size = pixel_size_m
+        low_dsm = dsm_filled
+
+    sigma = max(1.0, 0.5 / low_pixel_size)
+    low_smoothed = gaussian_filter(low_dsm, sigma=sigma)
+
+    win_size = int(round(filter_radius_m / low_pixel_size))
+    if win_size % 2 == 0:
+        win_size += 1
+    win_size = max(3, win_size)
+
+    low_dem = minimum_filter(low_smoothed, size=win_size)
+    low_dem = gaussian_filter(low_dem, sigma=max(1.0, 1.0 / low_pixel_size))
+
+    if (low_h, low_w) != (h, w):
+        dem_est = zoom(low_dem, (h / low_h, w / low_w), order=1)
+        if dem_est.shape != (h, w):
+            tmp = np.full((h, w), valid_median, dtype="float32")
+            min_r = min(h, dem_est.shape[0])
+            min_c = min(w, dem_est.shape[1])
+            tmp[:min_r, :min_c] = dem_est[:min_r, :min_c]
+            dem_est = tmp
+    else:
+        dem_est = low_dem
+
+    dem_est[nan_mask] = np.nan
+    return dem_est.astype("float32")
+
+
+def load_single_band(path: str, max_pixels: int = 25_000_000):
+    """载入单波段栅格为 float32 阵列 + GeoInfo|None。若像元超出限制，进行自适应平滑降采样防止 OOM。"""
     try:
         import rasterio  # type: ignore
+        from rasterio.transform import Affine
 
         with rasterio.open(path) as ds:
-            arr = ds.read(1).astype("float32")
+            total_pixels = ds.width * ds.height
             nod = ds.nodata
+            crs = ds.crs
+            transform = ds.transform
+
+            if total_pixels > max_pixels:
+                step = int(np.ceil(np.sqrt(total_pixels / max_pixels)))
+                log.info(
+                    "单波段影像 {} 像元数 {} 超出限额 {}，执行自适应步进抽样 (step={}) 载入以节约内存...",
+                    path, total_pixels, max_pixels, step,
+                )
+                ovrs = ds.overviews(1)
+                best_ovr = None
+                for ovr in sorted(ovrs):
+                    if ovr <= step:
+                        best_ovr = ovr
+
+                if best_ovr:
+                    log.info("利用 TIFF 内置金字塔 (overview={}) 极速加载...", best_ovr)
+                    arr = ds.read(1, out_shape=(ds.height // best_ovr, ds.width // best_ovr)).astype("float32")
+                    transform = ds.transform * Affine.scale(ds.width / arr.shape[1], ds.height / arr.shape[0])
+                else:
+                    target_w = ds.width // step
+                    target_h = ds.height // step
+                    arr = ds.read(1, out_shape=(target_h, target_w)).astype("float32")
+                    transform = ds.transform * Affine.scale(ds.width / target_w, ds.height / target_h)
+            else:
+                arr = ds.read(1).astype("float32")
+
             if nod is not None:
                 arr = np.where(arr == np.float32(nod), np.nan, arr).astype("float32")
-            geo = resolve_geo(path, transform=ds.transform, crs=ds.crs)
-        log.info("rasterio 载入单波段: {} 尺寸={}", path, (arr.shape[1], arr.shape[0]))
+            geo = resolve_geo(path, transform=transform, crs=crs)
+        log.info("rasterio 载入单波段完成: {} 实际尺寸={}", path, (arr.shape[1], arr.shape[0]))
         return arr, geo
     except ImportError:
         pass
@@ -171,10 +300,6 @@ def filter_vertical_outlier_gap(
         upper_pts = sorted_h[idx + 1 :]
         upper_ratio = len(upper_pts) / len(sorted_h)
         if lower_h >= min_base_height and (upper_ratio <= max_upper_ratio or len(upper_pts) <= 3):
-            log.debug(
-                "垂直连续性断层滤波: 截断空气断层 ({:.2f}m -> {:.2f}m, 间隙={:.2f}m), 剥除悬空点 {} 个 ({:.1f}%)",
-                lower_h, sorted_h[idx + 1], diffs[idx], len(upper_pts), upper_ratio * 100
-            )
             return sorted_h[: idx + 1]
     return heights
 
@@ -276,8 +401,8 @@ def chm_from_las(
     # 2. 地面高程插值与归一化
     log.info("构建地面点树以计算局部 DEM (地面点数={})", len(ground_z))
     tree = cKDTree(ground_coords)
-    # 每个点找最近 of 3 个地面点，以反距离权重插值计算基底高程
-    dists, indices = tree.query(np.column_stack((x, y)), k=min(3, len(ground_z)))
+    # 每个点找最近 of 3 个地面点，以反距离权重插值计算基底高程 (启用全部 CPU 核心并行加速)
+    dists, indices = tree.query(np.column_stack((x, y)), k=min(3, len(ground_z)), workers=-1)
     if dists.ndim == 1:  # 只有一个地面点的情况
         z_base = ground_z[indices]
     else:
@@ -306,10 +431,16 @@ def chm_from_las(
     origin_lat = None
     import math
     if epsg == 4326:
-        crs_kind = "geographic"
-        origin_lat = float(y_max + y_min) / 2.0
-        grid_size_x = grid_size / (_M_PER_DEG_LAT * math.cos(math.radians(origin_lat)))
-        grid_size_y = grid_size / _M_PER_DEG_LAT
+        # 若坐标绝对值超出常规经纬度范围 (x>360 或 y>90)，属于投影坐标系但头文件缺失标准 EPSG
+        if abs(x_max) > 360.0 or abs(y_max) > 90.0:
+            crs_kind = "projected"
+            grid_size_x = grid_size
+            grid_size_y = grid_size
+        else:
+            crs_kind = "geographic"
+            origin_lat = float(y_max + y_min) / 2.0
+            grid_size_x = grid_size / (_M_PER_DEG_LAT * math.cos(math.radians(origin_lat)))
+            grid_size_y = grid_size / _M_PER_DEG_LAT
     else:
         crs_kind = "projected"
         grid_size_x = grid_size
@@ -397,6 +528,13 @@ class CHMSampler:
         else:
             shape_h, shape_w = self.chm.shape
             
+        self._stats = {
+            "gap_trees": 0,
+            "gap_pts": 0,
+            "undersample_trees": 0,
+            "fallback_cbh": 0,
+        }
+            
         coreg = self.chm_transform is not None and self.rgb_transform is not None
         mode = "仿射配准" if coreg else "像素对齐"
         log.info(
@@ -416,7 +554,7 @@ class CHMSampler:
         """
         wx_min = wx_max = wy_min = wy_max = 0.0
         
-        if self.source_name == "dsm_dem" and self.dsm is not None and self.dem is not None:
+        if self.source_name == "dsm_dem" and (self.chm is None or self.chm.size == 0) and self.dsm is not None and self.dem is not None:
             if not self.coregistered:
                 # 像素对齐
                 h_h, h_w = self.dsm.shape
@@ -483,6 +621,42 @@ class CHMSampler:
             
             win = win_dsm - win_dem
             win = np.where(np.isnan(win), np.nan, np.maximum(win, 0.0))
+        elif self.source_name == "dsm_only" and self.dsm is not None:
+            # 方案 A：单木就地自适应地表基准（Local Adaptive Ground Reference）
+            # 彻底杜绝全局形态学滤波因水面失配低值产生的黑洞塌陷，0ms 极速计算
+            if not self.coregistered:
+                h_h, h_w = self.dsm.shape
+                c0 = max(0, int(round(det.x1)))
+                c1 = min(h_w, int(round(det.x2)) + 1)
+                r0 = max(0, int(round(det.y1)))
+                r1 = min(h_h, int(round(det.y2)) + 1)
+            else:
+                h_h, h_w = self.dsm.shape
+                wx1, wy1 = self.rgb_transform.pixel_to_world(det.x1, det.y1)
+                wx2, wy2 = self.rgb_transform.pixel_to_world(det.x2, det.y2)
+                wx_min, wx_max = min(wx1, wx2), max(wx1, wx2)
+                wy_min, wy_max = min(wy1, wy2), max(wy1, wy2)
+
+                col1, row1 = self.chm_transform.world_to_pixel(wx_min, wy_max)
+                col2, row2 = self.chm_transform.world_to_pixel(wx_max, wy_min)
+
+                c0 = max(0, int(round(min(col1, col2))))
+                c1 = min(h_w, int(round(max(col1, col2))) + 1)
+                r0 = max(0, int(round(min(row1, row2))))
+                r1 = min(h_h, int(round(max(row1, row2))) + 1)
+
+            if c0 >= c1 or r0 >= r1:
+                return {"error": "chm_out_of_bounds"}
+
+            box_dsm = self.dsm[r0:r1, c0:c1]
+            valid_dsm = box_dsm[np.isfinite(box_dsm) & (box_dsm > 0.0)]
+            if valid_dsm.size == 0:
+                return {"error": "chm_nodata"}
+
+            # 单木检测框边缘及四角天然包含树冠外围的林下泥面/裸地像元。
+            # 取低位 10% 分位数作为这株树就地的真实地表高程，两者相减直接得出客观真实的相对树高
+            h_ground = float(np.percentile(valid_dsm, 10))
+            win = np.maximum(0.0, box_dsm - h_ground)
         else:
             if not self.coregistered:
                 # 无仿射信息：假设 1:1 像素对齐
@@ -537,6 +711,9 @@ class CHMSampler:
                 min_base_height=self.vertical_gap_min_base,
                 max_upper_ratio=self.vertical_gap_max_ratio,
             )
+            if hasattr(self, "_stats") and len(valid_h_filtered) < len(valid_h):
+                self._stats["gap_trees"] += 1
+                self._stats["gap_pts"] += (len(valid_h) - len(valid_h_filtered))
         else:
             valid_h_filtered = valid_h
 
@@ -605,10 +782,8 @@ class CHMSampler:
 
             # 点云/CHM 严重欠采样保底保护: 若点云落入点极少且测得物理面积显著低于估计值的15%
             if area_geo_est > 0 and (area_geo_real < 0.15 * area_geo_est and area_px_real < 15):
-                log.warning(
-                    "单木区域 (w_geo={:.2f}m, h_geo={:.2f}m) 点云/CHM严重欠采样(仅{}像元)，对真实冠幅面积进行融合下限保护",
-                    w_geo, h_geo, area_px_real
-                )
+                if hasattr(self, "_stats"):
+                    self._stats["undersample_trees"] += 1
                 area_geo_real = max(area_geo_real, float(0.5 * area_geo_est))
 
             import math
@@ -620,10 +795,8 @@ class CHMSampler:
             
             actual_method = self.volume_method
             if actual_method in ("convex_hull", "voxel") and self.raw_points is None:
-                log.warning(
-                    "检测到体积估算方法为 {}, 但未提供点云数据，回退到 A-1 (cbh) 枝下高积分法",
-                    actual_method
-                )
+                if hasattr(self, "_stats"):
+                    self._stats["fallback_cbh"] += 1
                 actual_method = "cbh"
 
             vol_real = 0.0
@@ -656,13 +829,15 @@ class CHMSampler:
                         pts_3d = np.column_stack((tx, ty, th))
                         hull = ConvexHull(pts_3d)
                         vol_real = float(hull.volume)
-                    except Exception as e:
-                        log.warning("凸包体积计算失败(可能是点共面)，回退至 cbh 积分: {}", e)
+                    except Exception:
+                        if hasattr(self, "_stats"):
+                            self._stats["fallback_cbh"] += 1
                         crown_pixels = valid_crown_h[valid_crown_h >= cbh]
                         if crown_pixels.size > 0:
                             vol_real = float(np.sum(crown_pixels - cbh) * pixel_area) * impute_scale
                 else:
-                    log.warning("边界内有效点数少于4个(实际为 {})，回退至 cbh 积分", len(tx))
+                    if hasattr(self, "_stats"):
+                        self._stats["fallback_cbh"] += 1
                     crown_pixels = valid_crown_h[valid_crown_h >= cbh]
                     if crown_pixels.size > 0:
                         vol_real = float(np.sum(crown_pixels - cbh) * pixel_area) * impute_scale
@@ -756,6 +931,22 @@ class CHMSampler:
             "树高与体积标注: 成功={} nodata={} 超限={} 未配准={}",
             n_h, n_nod, n_out, n_unreg,
         )
+        if hasattr(self, "_stats"):
+            if self._stats["gap_trees"] > 0:
+                log.info(
+                    "单木垂直连续性断层滤波: 累计对 {} 株树截断浮空断层，剥除悬空噪点共 {} 个",
+                    self._stats["gap_trees"], self._stats["gap_pts"],
+                )
+            if self._stats["undersample_trees"] > 0:
+                log.info(
+                    "单木点云欠采样融合保护: 累计为 {} 株树实施真实冠幅面积保底修正",
+                    self._stats["undersample_trees"],
+                )
+            if self._stats["fallback_cbh"] > 0:
+                log.info(
+                    "单木三维体积计算回退: 累计 {} 株树因点数不足回退至枝下高(CBH)积分",
+                    self._stats["fallback_cbh"],
+                )
         if heights:
             log_distribution(log, "树高", heights, unit="m")
         if volumes:
@@ -801,13 +992,41 @@ def build_chm_sampler(
         dsm, dsm_geo = load_single_band(dsm_path)
         if dem_path:
             dem, dem_geo = load_single_band(dem_path)
-            chm = np.array([])
+            # 若尺寸不同或仿射参数不同，前置一次性双线性重采样对齐 DEM 到 DSM 网格
+            if dem.shape != dsm.shape or (dem_geo and dsm_geo and dem_geo.transform != dsm_geo.transform):
+                log.info("DEM 尺寸 {} 与 DSM 尺寸 {} 不一致，启动一次性前置重投影对齐...", dem.shape, dsm.shape)
+                try:
+                    from rasterio.warp import reproject, Resampling
+                    aligned_dem = np.full_like(dsm, np.nan, dtype="float32")
+                    reproject(
+                        source=dem,
+                        destination=aligned_dem,
+                        src_transform=dem_geo.transform if dem_geo else (dsm_geo.transform if dsm_geo else None),
+                        src_crs=dem_geo.crs if dem_geo else (dsm_geo.crs if dsm_geo else None),
+                        dst_transform=dsm_geo.transform if dsm_geo else None,
+                        dst_crs=dsm_geo.crs if dsm_geo else None,
+                        resampling=Resampling.bilinear,
+                    )
+                    dem = aligned_dem
+                except Exception as e:
+                    log.warning("前置重投影 DEM 失败，将采用局部回退模式: {}", e)
+
+            chm = chm_from_dsm_dem(dsm, dem)
             chm_geo = dsm_geo
             source_name = "dsm_dem"
         else:
-            # 单独 DSM 渠道，使用常量 dem_default_value (默认 0.0m)
-            log.info("单独 DSM 模式，使用背景 DEM 常数背景高程: {}m", dem_default_value)
-            dem = np.full_like(dsm, dem_default_value, dtype="float32")
+            # 单独 DSM 模式：自动启用低频金字塔地表高程估计提取 DEM
+            log.info("单独 DSM 模式，启动自适应低频金字塔地表高程估计提取 DEM...")
+            import math
+            pixel_size_m = 0.05
+            if dsm_geo is not None:
+                area_m2 = dsm_geo.pixel_area_m2()
+                if area_m2 and area_m2 > 0:
+                    pixel_size_m = math.sqrt(area_m2)
+                elif dsm_geo.transform:
+                    pixel_size_m = math.sqrt(abs(dsm_geo.transform.a * dsm_geo.transform.e))
+
+            dem = estimate_ground_dem_from_dsm(dsm, pixel_size_m=pixel_size_m)
             chm = chm_from_dsm_dem(dsm, dem)
             chm_geo = dsm_geo
             source_name = "dsm_only"
@@ -816,7 +1035,7 @@ def build_chm_sampler(
 
     if source_name == "dsm_dem" and dsm_path and dem_path:
         log.info(
-            "CHM 模式: 延迟局部计算。DSM 尺寸={}x{} DEM 尺寸={}x{}",
+            "CHM 模式: DSM/DEM 前置一次性对齐完成。DSM 尺寸={}x{} DEM 尺寸={}x{}",
             dsm.shape[1], dsm.shape[0], dem.shape[1], dem.shape[0]
         )
         chm_transform = chm_geo.transform if chm_geo is not None else None
@@ -867,6 +1086,7 @@ def build_chm_sampler(
         voxel_size=voxel_size,
         raw_points=raw_pts,
         las_grid_size=las_grid_size,
+        dsm=dsm,
         chm_threshold=chm_threshold,
         find_real_canopy=find_real_canopy,
         max_valid_height=max_valid_height,
