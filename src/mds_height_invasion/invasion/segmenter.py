@@ -35,13 +35,18 @@ from ..analysis.spatial import (
 from ..contracts import InvasionPatch
 from ..export.gis import export_invasion_patches
 from ..log import get_logger
+from ..progress import Reporter, ensure_reporter
+from ..scales import (  # noqa: F401  (重新导出，保持原有导入路径可用)
+    DEFAULT_TILE_SIZES,
+    MAX_TILE_LEVELS,
+    parse_tile_sizes as _parse_tile_sizes,
+    resolve_tile_sizes,
+)
 from ..utils.geo_calc import calculate_polygon_metrics
 from ..utils.raster_io import compute_exg_index, read_raster_metadata
 
 log = get_logger("spartina_seg")
 
-DEFAULT_TILE_SIZES: tuple[int, ...] = (2048, 4096, 8192, 16384)
-MAX_TILE_LEVELS = 8  # provenance 掩膜以 uint8 位图记录来源层级。
 MASK_BLOCK_SIZE = 512
 MORPHOLOGY_KERNEL_SIZE = 5
 
@@ -72,46 +77,6 @@ class SegmentationArtifacts:
     level_vector_paths: dict[int, str]
     final_vector_path: str
     manifest_path: str
-
-
-def _parse_tile_sizes(tile_sizes: Sequence[int]) -> tuple[int, ...]:
-    """校验并稳定化自定义尺度，不依赖调用方的容器类型。"""
-    parsed: list[int] = []
-    for value in tile_sizes:
-        try:
-            size = int(value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"切片尺度必须为正整数，当前值为: {value!r}") from exc
-        if size <= 0:
-            raise ValueError(f"切片尺度必须大于 0，当前值为: {size}")
-        if size not in parsed:
-            parsed.append(size)
-
-    if not parsed:
-        raise ValueError("至少需要一个切片尺度")
-    if len(parsed) > MAX_TILE_LEVELS:
-        raise ValueError(f"最多支持 {MAX_TILE_LEVELS} 个层级，当前为 {len(parsed)}")
-    return tuple(parsed)
-
-
-def resolve_tile_sizes(
-    *,
-    tile_levels: Optional[int] = None,
-    tile_sizes: Optional[Sequence[int]] = None,
-    tile_size: Optional[int] = None,
-) -> tuple[int, ...]:
-    """解析层级参数，并保留旧 ``tile_size`` 调用的兼容语义。"""
-    if tile_sizes is not None:
-        return _parse_tile_sizes(tile_sizes)
-    if tile_levels is not None:
-        if tile_levels < 1 or tile_levels > len(DEFAULT_TILE_SIZES):
-            raise ValueError(
-                f"tile_levels 必须在 1 到 {len(DEFAULT_TILE_SIZES)} 之间，当前为 {tile_levels}"
-            )
-        return DEFAULT_TILE_SIZES[:tile_levels]
-    if tile_size is not None:
-        return _parse_tile_sizes((tile_size,))
-    return (DEFAULT_TILE_SIZES[0],)
 
 
 class SpartinaSegmenter:
@@ -468,8 +433,11 @@ class SpartinaSegmenter:
         aoi: Optional[str | Path] = None,
         exclude_mask: Optional[str | Path] = None,
         valid_mask: Optional[str | Path] = None,
+        reporter: Optional[Reporter] = None,
     ) -> List[InvasionPatch]:
         """执行一次多层级分割任务，返回最终融合后的斑块。"""
+        rep = ensure_reporter(reporter)
+        rep.stage("读取影像与规划切片")
         image = Path(image_path)
         output = Path(output_dir)
         output.mkdir(parents=True, exist_ok=True)
@@ -529,6 +497,10 @@ class SpartinaSegmenter:
                     evidence: list[TileEvidence] = []
                     total_windows = len(level.windows)
                     progress_step = max(1, total_windows // 10)
+                    rep.stage(
+                        f"米草分割 · 层级 {level.index}/{len(levels)}（{level.tile_size}px 窗口）",
+                        total=total_windows,
+                    )
                     with rasterio.open(raw_mask_path, "w+", **self._mask_profile(meta)) as level_mask:
                         for done, (x1, y1, x2, y2) in enumerate(level.windows, start=1):
                             window = Window(x1, y1, x2 - x1, y2 - y1)
@@ -540,6 +512,7 @@ class SpartinaSegmenter:
                                 tile_mask, confidence = self._segment_tile_yolo(cv2.cvtColor(tile_rgb, cv2.COLOR_RGB2BGR))
                             else:
                                 tile_mask, confidence = self._segment_tile_exg(tile_rgb)
+                            rep.advance(done, total_windows)
                             if done % progress_step == 0 or done == total_windows:
                                 log.info(
                                     "层级 {} 进度: {}/{} 窗口, 已用 {:.1f}s",
@@ -557,6 +530,7 @@ class SpartinaSegmenter:
                                 ))
                     timings[f"level_{level.index}_inference"] = time.perf_counter() - t_level
 
+                    rep.stage(f"层级 {level.index}/{len(levels)} · 形态学修复与矢量化")
                     t_morph = time.perf_counter()
                     processed_mask_path = raw_mask_path
                     if self.enable_morphology:
@@ -585,6 +559,7 @@ class SpartinaSegmenter:
                         timings[f"level_{level.index}_vectorize_export"],
                     )
 
+            rep.stage("合并层级与最终矢量化")
             final_mask_path = temp_dir / "final_mask.tif"
             provenance_path = temp_dir / "final_provenance.tif"
             t_merge = time.perf_counter()
@@ -603,6 +578,7 @@ class SpartinaSegmenter:
             self._attach_source_levels(final_patches, provenance_path)
             timings["final_source_levels"] = time.perf_counter() - t_levels
 
+            rep.stage("导出米草成果")
             t_export = time.perf_counter()
             saved_final_path = export_invasion_patches(
                 final_patches, output / f"{image.stem}_spartina", crs_wkt=crs_wkt, export_format=export_format,

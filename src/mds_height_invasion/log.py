@@ -37,6 +37,9 @@ def setup_logger(
     run_id: Optional[str] = None,
     rotation: str = "50 MB",
     retention: str = "30 days",
+    *,
+    console: bool = True,
+    log_file: Optional[str | Path] = None,
 ) -> str:
     """初始化并配置全局企业级日志.
 
@@ -46,6 +49,8 @@ def setup_logger(
         run_id: 运行作业唯一标识，如未指定则自动生成短 UUID
         rotation: 日志轮转规则 (默认 50MB)
         retention: 日志保留周期 (默认 30 天)
+        console: 是否输出到终端 stderr；交互界面的后台进程应关闭，避免花屏
+        log_file: 显式指定单个日志文件（不按天轮转），用于“一个任务一个日志”
 
     Returns:
         str: 当前作业绑定的 run_id
@@ -59,31 +64,45 @@ def setup_logger(
     logger.remove()
 
     # 1. 终端输出（带色彩高亮）
-    logger.add(
-        sys.stderr,
-        level=level_str,
-        format=_CONSOLE_FORMAT,
-        colorize=True,
-        enqueue=True,
-    )
+    if console:
+        logger.add(
+            sys.stderr,
+            level=level_str,
+            format=_CONSOLE_FORMAT,
+            colorize=True,
+            enqueue=True,
+        )
 
     # 2. 持久化日志文件
-    target_dir = Path(log_dir or "logs")
-    target_dir.mkdir(parents=True, exist_ok=True)
-    
-    log_file = target_dir / "mhi_{time:YYYY-MM-DD}.log"
-    logger.add(
-        str(log_file),
-        level="DEBUG",  # 文件始终记录 DEBUG 级别以备溯源
-        format=_FILE_FORMAT,
-        rotation=rotation,
-        retention=retention,
-        compression="zip",
-        encoding="utf-8",
-        enqueue=False,
-        backtrace=True,
-        diagnose=True,
-    )
+    if log_file is not None:
+        explicit_file = Path(log_file)
+        explicit_file.parent.mkdir(parents=True, exist_ok=True)
+        logger.add(
+            str(explicit_file),
+            level="DEBUG",  # 文件始终记录 DEBUG 级别以备溯源
+            format=_FILE_FORMAT,
+            encoding="utf-8",
+            enqueue=False,
+            backtrace=True,
+            diagnose=True,
+        )
+    else:
+        target_dir = Path(log_dir or "logs")
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        daily_file = target_dir / "mhi_{time:YYYY-MM-DD}.log"
+        logger.add(
+            str(daily_file),
+            level="DEBUG",  # 文件始终记录 DEBUG 级别以备溯源
+            format=_FILE_FORMAT,
+            rotation=rotation,
+            retention=retention,
+            compression="zip",
+            encoding="utf-8",
+            enqueue=False,
+            backtrace=True,
+            diagnose=True,
+        )
 
     # 绑定全局 extra
     logger.configure(extra={"run_id": current_run_id, "module": "root"})

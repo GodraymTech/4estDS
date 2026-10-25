@@ -1,0 +1,242 @@
+/* 全局基础重置与布局 */
+Screen {
+    background: $background;
+    color: $foreground;
+    layout: vertical;
+}
+
+#header-bar {
+    dock: top;
+    height: 3;
+    background: $panel;
+    color: $foreground;
+    layout: horizontal;
+    align: left middle;
+    padding: 0 2;
+    border-bottom: solid $primary;
+}
+
+#header-title {
+    text-style: bold;
+    color: $accent;
+    width: auto;
+}
+
+#header-sub {
+    color: $foreground;
+    opacity: 70%;
+    margin-left: 2;
+    width: 1fr;
+}
+
+#header-status {
+    width: auto;
+    color: $warning;
+}
+
+#footer-bar {
+    dock: bottom;
+    height: 1;
+    background: $panel;
+    color: $foreground;
+    layout: horizontal;
+    padding: 0 1;
+}
+
+.key-hint {
+    margin-right: 2;
+    color: $accent;
+}
+
+/* 主内容滚动容器 */
+.content-container {
+    width: 100%;
+    height: 1fr;
+    padding: 1 2;
+    overflow-y: auto;
+}
+
+/* 首页仪表盘 */
+.section-title {
+    text-style: bold;
+    color: $accent;
+    margin-top: 1;
+    margin-bottom: 1;
+}
+
+#cards-grid {
+    layout: grid;
+    grid-size: 3;
+    grid-gutter: 1;
+    height: auto;
+}
+
+.scene-card {
+    height: 7;
+    background: $surface;
+    border: tall $panel;
+    padding: 1;
+}
+
+.scene-card:hover {
+    border: tall $accent;
+    background: $panel;
+}
+
+.scene-card-title {
+    text-style: bold;
+    color: $accent;
+}
+
+.scene-card-desc {
+    color: $foreground;
+    opacity: 80%;
+    margin-top: 1;
+}
+
+.badge-exp {
+    color: $warning;
+    text-style: bold;
+}
+
+/* 指标卡与统计表 */
+.metric-row {
+    layout: horizontal;
+    height: auto;
+    margin-bottom: 1;
+}
+
+.metric-card {
+    width: 1fr;
+    height: 5;
+    background: $surface;
+    border: solid $panel;
+    padding: 1;
+    margin-right: 1;
+}
+
+.metric-label {
+    opacity: 70%;
+}
+
+.metric-value {
+    text-style: bold;
+    color: $accent;
+}
+
+/* 向导步骤条 */
+#step-bar {
+    height: 3;
+    background: $surface;
+    border-bottom: solid $panel;
+    layout: horizontal;
+    align: center middle;
+    padding: 0 2;
+}
+
+.step-item {
+    margin: 0 2;
+    color: $foreground;
+    opacity: 50%;
+}
+
+.step-active {
+    color: $accent;
+    text-style: bold;
+    opacity: 100%;
+}
+
+.step-done {
+    color: $success;
+    opacity: 80%;
+}
+
+/* 表单控件美化 */
+.form-group {
+    margin-bottom: 1;
+    height: auto;
+}
+
+.form-label {
+    color: $accent;
+    margin-bottom: 0;
+}
+
+.form-hint {
+    color: $foreground;
+    opacity: 60%;
+    margin-bottom: 0;
+}
+
+PathField {
+    height: 3;
+    layout: horizontal;
+}
+
+PathField Input {
+    width: 1fr;
+}
+
+PathField Button {
+    width: 10;
+    margin-left: 1;
+}
+
+/* 进度面板 */
+#progress-box {
+    background: $surface;
+    border: tall $panel;
+    padding: 1 2;
+    margin: 1 0;
+    height: auto;
+}
+
+#progress-bar {
+    margin: 1 0;
+}
+
+#log-box {
+    background: #050d08;
+    border: solid $panel;
+    height: 14;
+    margin: 1 0;
+}
+
+/* 弹窗通用 */
+ModalScreen {
+    align: center middle;
+    background: rgba(0, 0, 0, 0.7);
+}
+
+.modal-dialog {
+    width: 70;
+    height: auto;
+    background: $surface;
+    border: thick $primary;
+    padding: 1 2;
+}
+
+.modal-dialog-wide {
+    width: 86;
+    height: 80%;
+    background: $surface;
+    border: thick $primary;
+    padding: 1 2;
+}
+
+.modal-title {
+    text-style: bold;
+    color: $accent;
+    margin-bottom: 1;
+}
+
+.modal-buttons {
+    layout: horizontal;
+    align: right middle;
+    margin-top: 1;
+    height: 3;
+}
+
+.modal-buttons Button {
+    margin-left: 1;
+}

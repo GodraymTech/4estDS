@@ -11,6 +11,11 @@ from .results import BATCH_MANIFEST, RUN_MANIFEST, discover_result_dirs, load_re
 from .spatial import write_vector
 
 
+# 流水线自己会留下的临时路径标记（批处理的 .partial 目录、分割器的临时掩膜目录）。
+# 不再用字符串 "/tmp/" 判断：用户路径里带 tmp 文件夹（如 D:\tmp\数据）会被误报。
+_TEMP_PATH_MARKERS = (".partial", "_mhi_mask_")
+
+
 @dataclass
 class QualityIssue:
     severity: str
@@ -79,7 +84,7 @@ def _check_manifests(source: Path, report: QualityReport) -> None:
                         text = artifact.read_text(encoding="utf-8")
                     except OSError:
                         continue
-                    if ".partial" in text or "/tmp/" in text:
+                    if any(marker in text for marker in _TEMP_PATH_MARKERS):
                         report.add("ERROR", "TEMP_PATH_IN_MANIFEST", f"子清单包含临时路径: {relative}", name)
     ledger_path = source / BATCH_MANIFEST
     if ledger_path.exists():

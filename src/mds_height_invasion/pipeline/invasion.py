@@ -12,6 +12,7 @@ from ..analysis.spatial import read_vector
 from ..config import MhiAppConfig
 from ..contracts import RunSummary
 from ..invasion.segmenter import SpartinaSegmenter
+from ..progress import Reporter, ensure_reporter
 from ..utils.geo_calc import calculate_polygon_metrics
 from ..utils.raster_io import read_raster_metadata
 
@@ -34,7 +35,9 @@ def run_invasion(
     valid_mask: str | Path | None = None,
     area_crs: str | None = None,
     run_qc_enabled: bool = True,
+    reporter: Reporter | None = None,
 ) -> RunSummary:
+    rep = ensure_reporter(reporter)
     started = time.time()
     image = Path(image_path)
     output = Path(output_dir)
@@ -54,6 +57,7 @@ def run_invasion(
     patches = segmenter.segment_image(
         image, output, export_format=export_format,
         aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask,
+        reporter=rep,
     )
     artifacts = segmenter.last_artifacts
     if artifacts is None:
@@ -96,6 +100,7 @@ def run_invasion(
     )
     save_run_manifest(output, manifest)
     if run_qc_enabled:
+        rep.stage("成果质检")
         qc = run_qc(output, full=False)
         summary.qc_status = qc.status
         manifest["summary"] = summary.__dict__

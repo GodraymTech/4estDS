@@ -1,10 +1,13 @@
-"""mds-HI 命令行接口：生产解译、预检、变化、统计、质检、评估与交付。"""
+"""mds-HI 命令行接口：生产解译、预检、变化、统计、质检、评估与交付。
+
+本模块只是 ``service`` 层的薄适配器：Typer 参数 → 请求模型 → ``execute()`` → Rich 渲染。
+业务逻辑、参数校验与默认值都在 ``mds_height_invasion.service``，因此 CLI、TUI 与 SDK 行为一致。
+"""
 from __future__ import annotations
 
 import json
 import os
 import sys
-from dataclasses import asdict
 from pathlib import Path
 from typing import Optional
 
@@ -17,13 +20,27 @@ if sys.platform.startswith("linux") and os.environ.get("PYTHONMALLOC") != "mallo
         pass
 
 import typer
+from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
 from . import __system_name__, __system_short__, __version__
-from .analysis.results import read_json, write_json
-from .config import load_config
 from .log import get_logger, setup_logger
+from .service import (
+    AssessRequest,
+    BatchRequest,
+    CompareRequest,
+    EvaluateRequest,
+    InferRequest,
+    InfoRequest,
+    InspectRequest,
+    InvasionRequest,
+    PackageRequest,
+    QcRequest,
+    SummarizeRequest,
+    execute,
+    request_error_message,
+)
 
 app = typer.Typer(
     name="mhi-cli",
@@ -48,34 +65,12 @@ def _fail(message: str, json_output: bool = False) -> None:
     raise typer.Exit(1)
 
 
-def _invasion_scale_options(cfg, *, tile_levels, tile_sizes, tile_size, model_input_size, overlap) -> dict:
-    explicit = sum(value is not None for value in (tile_levels, tile_sizes, tile_size))
-    if explicit > 1:
-        raise typer.BadParameter("--tile-levels、--tile-sizes、--tile-size 三者只能指定一个")
-    if tile_sizes is not None:
-        try:
-            parsed_sizes = [int(value.strip()) for value in tile_sizes.split(",") if value.strip()]
-        except ValueError as exc:
-            raise typer.BadParameter("--tile-sizes 必须是逗号分隔的正整数") from exc
-        selection = {"tile_sizes": parsed_sizes}
-    elif tile_size is not None:
-        selection = {"tile_size": tile_size}
-    elif tile_levels is not None:
-        selection = {"tile_levels": tile_levels}
-    elif cfg.invasion.tile_sizes:
-        selection = {"tile_sizes": cfg.invasion.tile_sizes}
-    else:
-        selection = {"tile_levels": cfg.invasion.tile_levels}
-    from .invasion.segmenter import resolve_tile_sizes
+def _build(request_type, **fields):
+    """构造请求模型；取值/互斥校验失败时转成 typer.BadParameter，保持原有提示与退出码。"""
     try:
-        resolved_sizes = resolve_tile_sizes(**selection)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
-    return {
-        "tile_sizes": list(resolved_sizes),
-        "model_input_size": model_input_size if model_input_size is not None else cfg.invasion.model_input_size,
-        "overlap_rate": overlap if overlap is not None else cfg.invasion.overlap_rate,
-    }
+        return request_type(**fields)
+    except ValidationError as exc:
+        raise typer.BadParameter(request_error_message(exc)) from exc
 
 
 def _parse_floats(value: str | None) -> list[float] | None:
@@ -85,6 +80,15 @@ def _parse_floats(value: str | None) -> list[float] | None:
         return [float(item.strip()) for item in value.split(",") if item.strip()]
     except ValueError as exc:
         raise typer.BadParameter("参数必须是逗号分隔的数值列表") from exc
+
+
+def _parse_ints(value: str | None) -> list[int] | None:
+    if value is None:
+        return None
+    try:
+        return [int(item.strip()) for item in value.split(",") if item.strip()]
+    except ValueError as exc:
+        raise typer.BadParameter("--tile-sizes 必须是逗号分隔的正整数") from exc
 
 
 @app.command(name="inspect", help="影像、模型与作业资源预检")
@@ -97,18 +101,14 @@ def inspect(
     strict: bool = typer.Option(False, "--strict", help="将 WARNING 也视为失败"),
     json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
 ):
-    from .pipeline.preflight import inspect_image
-    report = inspect_image(image, weights_path=weights, output_dir=output or None, full=full, max_nodata_ratio=max_nodata)
-    payload = report.to_dict()
-    if output:
-        destination = Path(output)
-        destination.mkdir(parents=True, exist_ok=True)
-        write_json(destination / "inspect_report.json", payload)
-        lines = [f"# 影像预检报告: {Path(image).name}", "", f"- 状态: {'通过' if report.is_valid else '失败'}", f"- 扫描模式: {report.scan_mode}", f"- 覆盖面积: {report.coverage_area_hm2:.4f} hm²", f"- 有效面积估算: {report.valid_area_hm2:.4f} hm²", "", "## 问题"]
-        lines.extend(f"- **{item.severity}** [{item.component}] {item.message}" for item in report.issues)
-        (destination / "inspect_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    request = _build(
+        InspectRequest, image=image, output=output or None, weights=weights,
+        full=full, max_nodata=max_nodata, strict=strict,
+    )
+    result = execute(request)
+    report = result.raw
     if json_output:
-        _emit(payload, True)
+        _emit(result.payload, True)
     else:
         table = Table(title="影像与资源预检")
         table.add_column("检查项", style="cyan")
@@ -123,7 +123,7 @@ def inspect(
         console.print(table)
         for item in report.issues:
             console.print(f"[{'red' if item.severity == 'ERROR' else 'yellow'}]{item.severity}[/] [{item.component}] {item.message}")
-    if not report.is_valid or (strict and report.issues):
+    if not result.ok:
         raise typer.Exit(1)
 
 
@@ -147,18 +147,17 @@ def infer(
     json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
 ):
     run_id = setup_logger(log_level=log_level)
-    cfg = load_config(config_file)
-    from .pipeline.infer import run_single_inference
+    request = _build(
+        InferRequest, image=image, output=output, weights=weights, conf_threshold=conf,
+        iou_threshold=iou, tile_size=tile_size, overlap_rate=overlap, export_format=export_format,
+        aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask, area_crs=area_crs,
+        run_qc=not no_qc, config_file=config_file,
+    )
     try:
-        summary = run_single_inference(
-            image_path=image, output_dir=output, config=cfg,
-            weights_path=weights, conf_threshold=conf, iou_threshold=iou,
-            tile_size=tile_size, overlap_rate=overlap, export_format=export_format,
-            run_id=run_id, aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask,
-            area_crs=area_crs, run_qc_enabled=not no_qc,
-        )
+        result = execute(request, run_id=run_id)
+        summary = result.raw
         if json_output:
-            _emit(asdict(summary), True)
+            _emit(result.payload, True)
         else:
             console.print("\n[bold green]✅ 单木识别与冠幅量化成功完成！[/bold green]")
             table = Table(title=f"解译成果摘要 (作业ID: {summary.run_id})")
@@ -204,39 +203,28 @@ def batch(
     json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
 ):
     run_id = setup_logger(log_level=log_level)
-    cfg = load_config(config_file)
-    invasion_scale_options = _invasion_scale_options(
-        cfg, tile_levels=invasion_tile_levels, tile_sizes=invasion_tile_sizes,
-        tile_size=invasion_tile_size, model_input_size=invasion_model_input_size,
-        overlap=invasion_overlap,
+    request = _build(
+        BatchRequest, input_dir=input_dir, output=output, check_invasion=check_invasion,
+        invasion_weights=invasion_weights, invasion_tile_size=invasion_tile_size,
+        invasion_tile_levels=invasion_tile_levels, invasion_tile_sizes=_parse_ints(invasion_tile_sizes),
+        invasion_model_input_size=invasion_model_input_size, invasion_overlap_rate=invasion_overlap,
+        file_glob=glob, generate_report=generate_report, export_format=export_format,
+        resume=resume, retry_failed=retry_failed, force=force, run_qc=not no_qc,
+        aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask, area_crs=area_crs,
+        config_file=config_file,
     )
-    from .pipeline.batch import run_batch_inference
     try:
-        summaries = run_batch_inference(
-            input_dir=input_dir, output_dir=output, config=cfg,
-            check_invasion=check_invasion, invasion_weights=invasion_weights,
-            invasion_scale_options=invasion_scale_options, file_glob=glob,
-            export_format=export_format, generate_report=generate_report, run_id=run_id,
-            resume=resume, retry_failed=retry_failed, force=force, run_qc_enabled=not no_qc,
-            aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask, area_crs=area_crs,
-        )
-        ledger = read_json(Path(output) / "batch.json")
-        failed = [task for task in ledger.get("tasks", []) if task.get("status") == "failed"]
-        payload = {
-            "batch_id": ledger.get("batch_id"),
-            "succeeded": len(summaries),
-            "failed": len(failed),
-            "failed_tasks": [{"image": task["name"], "error": task.get("error")} for task in failed],
-            "summaries": [asdict(summary) for summary in summaries],
-        }
+        result = execute(request, run_id=run_id)
+        summaries = result.raw
+        failed_count = result.payload["failed"]
         if json_output:
-            _emit(payload, True)
+            _emit(result.payload, True)
         else:
-            console.print(f"\n[bold green]✅ 批量任务结束：成功 {len(summaries)} 景，失败 {len(failed)} 景[/bold green]")
+            console.print(f"\n[bold green]✅ 批量任务结束：成功 {len(summaries)} 景，失败 {failed_count} 景[/bold green]")
             console.print(f"QC 状态: {', '.join(sorted({summary.qc_status or 'skipped' for summary in summaries})) or '-'}")
-            if failed:
+            if failed_count:
                 console.print(f"[bold red]失败清单已写入: {Path(output) / 'batch.json'}[/bold red]")
-        if failed:
+        if failed_count:
             raise typer.Exit(1)
     except typer.Exit:
         raise
@@ -268,30 +256,25 @@ def invasion(
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     run_id = setup_logger(log_level=log_level)
-    cfg = load_config(config_file)
-    scale_options = _invasion_scale_options(
-        cfg, tile_levels=tile_levels, tile_sizes=tile_sizes, tile_size=tile_size,
-        model_input_size=model_input_size, overlap=overlap,
+    request = _build(
+        InvasionRequest, image=image, output=output, weights=weights, min_area_m2=min_area,
+        conf_threshold=conf, tile_levels=tile_levels, tile_sizes=_parse_ints(tile_sizes),
+        tile_size=tile_size, model_input_size=model_input_size, overlap_rate=overlap,
+        export_format=export_format, aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask,
+        area_crs=area_crs, run_qc=not no_qc, config_file=config_file,
     )
-    from .pipeline.invasion import run_invasion
     try:
-        summary = run_invasion(
-            image, output, cfg, weights_path=weights, min_area_m2=min_area,
-            conf_threshold=conf, tile_sizes=scale_options["tile_sizes"],
-            model_input_size=scale_options["model_input_size"],
-            overlap_rate=scale_options["overlap_rate"], export_format=export_format,
-            run_id=run_id, aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask,
-            area_crs=area_crs, run_qc_enabled=not no_qc,
-        )
+        result = execute(request, run_id=run_id)
+        summary = result.raw
         if json_output:
-            _emit(asdict(summary), True)
+            _emit(result.payload, True)
         else:
             console.print("\n[bold green]✅ 互花米草斑块解译完成[/bold green]")
             console.print(f"斑块数: {summary.invasion_patch_count}，面积: {summary.invasion_total_area_hm2:.4f} hm²，有效区占比: {summary.invasion_ratio_percent:.2f}%")
             console.print(f"成果: {summary.vector_paths.get('invasion_spartina')}；QC: {summary.qc_status}")
     except Exception as exc:
         log.exception("米草解译失败: {}", exc)
-        _fail(f"入侵种解译失败: {exc}")
+        _fail(f"入侵种解译失败: {exc}", json_output)
 
 
 @app.command(name="assess", help="单景综合生态评估")
@@ -317,23 +300,19 @@ def assess(
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     run_id = setup_logger(log_level=log_level)
-    cfg = load_config(config_file)
-    scale_options = _invasion_scale_options(
-        cfg, tile_levels=invasion_tile_levels, tile_sizes=invasion_tile_sizes,
-        tile_size=invasion_tile_size, model_input_size=invasion_model_input_size,
-        overlap=invasion_overlap,
+    request = _build(
+        AssessRequest, image=image, output=output, weights=weights, invasion_weights=invasion_weights,
+        tile_size=tile_size, invasion_tile_size=invasion_tile_size, invasion_tile_levels=invasion_tile_levels,
+        invasion_tile_sizes=_parse_ints(invasion_tile_sizes), invasion_model_input_size=invasion_model_input_size,
+        invasion_overlap_rate=invasion_overlap, export_format=export_format, aoi=aoi,
+        exclude_mask=exclude_mask, valid_mask=valid_mask, area_crs=area_crs, run_qc=not no_qc,
+        config_file=config_file,
     )
-    from .pipeline.assess import run_assessment
     try:
-        summary = run_assessment(
-            image, output, cfg, weights_path=weights, invasion_weights=invasion_weights,
-            tile_size=tile_size, invasion_scale_options=scale_options,
-            export_format=export_format, run_id=run_id, aoi=aoi,
-            exclude_mask=exclude_mask, valid_mask=valid_mask, area_crs=area_crs,
-            run_qc_enabled=not no_qc,
-        )
+        result = execute(request, run_id=run_id)
+        summary = result.raw
         if json_output:
-            _emit(asdict(summary), True)
+            _emit(result.payload, True)
         else:
             console.print("\n[bold green]✅ 单景综合生态评估完成[/bold green]")
             console.print(f"有效面积: {summary.valid_area_hm2 or 0:.4f} hm²；单木: {summary.tree_count:,} 株；米草: {summary.invasion_patch_count} 个斑块")
@@ -354,12 +333,12 @@ def compare(
     area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积与距离 CRS"),
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
-    from .analysis.compare import compare_results
+    request = _build(
+        CompareRequest, baseline=baseline, current=current, output=output, max_distance_m=max_distance,
+        min_iou=min_iou, area_tolerance_m2=area_tolerance, area_crs=area_crs,
+    )
     try:
-        result = compare_results(
-            baseline, current, output, max_distance_m=max_distance, min_iou=min_iou,
-            area_tolerance_m2=area_tolerance, area_crs=area_crs,
-        )
+        result = execute(request).payload
         if json_output:
             _emit(result, True)
         else:
@@ -368,7 +347,7 @@ def compare(
                 console.print(f"{kind}: {values['change_counts']}，基期/现期 {values['baseline_count']}/{values['current_count']}")
             console.print(f"成果: {Path(output) / 'changes.gpkg'}")
     except Exception as exc:
-        _fail(f"变化分析失败: {exc}")
+        _fail(f"变化分析失败: {exc}", json_output)
 
 
 @app.command(name="summarize", help="按管理分区或网格汇总生态指标")
@@ -381,12 +360,12 @@ def summarize(
     area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积 CRS"),
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
-    from .analysis.summarize import summarize_results
+    request = _build(
+        SummarizeRequest, source=source, output=output, zones=zones, zone_id_field=zone_id,
+        grid_size_m=grid_size, area_crs=area_crs,
+    )
     try:
-        result = summarize_results(
-            source, output, zones=zones, zone_id_field=zone_id,
-            grid_size_m=grid_size, area_crs=area_crs,
-        )
+        result = execute(request).payload
         if json_output:
             _emit(result, True)
         else:
@@ -406,18 +385,19 @@ def qc(
     strict: bool = typer.Option(False, "--strict", help="将 WARNING 也视为失败"),
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
-    from .analysis.quality import run_qc
-    report = run_qc(
-        source, output, confidence_threshold=confidence,
-        max_tree_area_m2=max_tree_area, full=not no_full,
+    request = _build(
+        QcRequest, source=source, output=output, confidence_threshold=confidence,
+        max_tree_area_m2=max_tree_area, full=not no_full, strict=strict,
     )
+    result = execute(request)
+    report = result.raw
     if json_output:
-        _emit(report.to_dict(), True)
+        _emit(result.payload, True)
     else:
         console.print(f"QC 状态: [bold]{report.status}[/bold]，报告: {report.report_path}")
         for issue in report.issues:
             console.print(f"[{'red' if issue.severity == 'ERROR' else 'yellow'}]{issue.severity}[/] [{issue.code}] {issue.message}")
-    if not report.is_valid or (strict and report.issues):
+    if not result.ok:
         raise typer.Exit(1)
 
 
@@ -439,27 +419,27 @@ def evaluate(
     min_f1: Optional[float] = typer.Option(None, "--min-f1", help="F1 门禁"),
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
-    from .analysis.evaluate import evaluate_results
+    request = _build(
+        EvaluateRequest, predictions=predictions, ground_truth=ground_truth, output=output, kind=kind,
+        confidence_threshold=confidence, min_area_m2=min_area, max_distance_m=max_distance, min_iou=min_iou,
+        confidence_sweep=_parse_floats(confidence_sweep), min_area_sweep=_parse_floats(area_sweep),
+        area_crs=area_crs, min_precision=min_precision, min_recall=min_recall, min_f1=min_f1,
+    )
     try:
-        result = evaluate_results(
-            predictions, ground_truth, output, kind=kind, confidence_threshold=confidence,
-            min_area_m2=min_area, max_distance_m=max_distance, min_iou=min_iou,
-            confidence_sweep=_parse_floats(confidence_sweep),
-            min_area_sweep=_parse_floats(area_sweep), area_crs=area_crs,
-            min_precision=min_precision, min_recall=min_recall, min_f1=min_f1,
-        )
+        task_result = execute(request)
+        result = task_result.payload
         if json_output:
             _emit(result, True)
         else:
             best = result["best"]
             console.print(f"[bold green]✅ 精度评估完成[/bold green]：P={best['precision']:.4f} R={best['recall']:.4f} F1={best['f1']:.4f}")
             console.print(f"推荐阈值: conf={best['confidence_threshold']}, min_area={best['min_area_m2']}")
-        if not result["quality_gate"]["passed"]:
+        if not task_result.ok:
             raise typer.Exit(1)
     except typer.Exit:
         raise
     except Exception as exc:
-        _fail(f"精度评估失败: {exc}")
+        _fail(f"精度评估失败: {exc}", json_output)
 
 
 @app.command(name="package", help="生成标准 GeoPackage 成果交付包")
@@ -470,9 +450,11 @@ def package(
     no_qc: bool = typer.Option(False, "--no-qc", help="跳过交付前 QC（不推荐）"),
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
-    from .export.package import package_results
+    request = _build(
+        PackageRequest, source=source, output=output, create_zip=create_zip, run_quality_checks=not no_qc,
+    )
     try:
-        result = package_results(source, output, create_zip=create_zip, run_quality_checks=not no_qc)
+        result = execute(request).payload
         if json_output:
             _emit(result, True)
         else:
@@ -486,11 +468,8 @@ def package(
 def info():
     from rich.panel import Panel
 
-    from .diagnostics import assess_environment, collect_environment
-
-    cfg = load_config()
-    snapshot = collect_environment(config=cfg)
-    assessment = assess_environment(snapshot)
+    result = execute(InfoRequest())
+    snapshot, assessment = result.raw
     console.print(f"\n[bold green]{__system_name__} ({__system_short__})[/bold green]")
     console.print(f"系统版本: v{__version__}\n")
 

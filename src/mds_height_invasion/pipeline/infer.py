@@ -30,6 +30,7 @@ from ..core.detector import TreeDetector
 from ..core.tiler import SlidingWindowTiler, apply_nms
 from ..export.gis import export_tree_observations
 from ..log import get_logger
+from ..progress import Reporter, ensure_reporter
 from ..utils.raster_io import read_raster_metadata
 
 log = get_logger("pipeline_infer")
@@ -55,8 +56,11 @@ def run_single_inference(
     area_crs: Optional[str] = None,
     run_qc_enabled: bool = True,
     write_manifest: bool = True,
+    reporter: Optional[Reporter] = None,
 ) -> RunSummary:
     """端到端执行单景正射影像的单木识别与冠幅量化."""
+    rep = ensure_reporter(reporter)
+    rep.stage("读取影像与分析范围")
     t_start = time.time()
     img_file = Path(image_path)
     out_dir = Path(output_dir)
@@ -100,6 +104,7 @@ def run_single_inference(
     )
 
     # 2. 初始化目标检测器与滑动切片器
+    rep.stage("加载单木检测模型")
     weights = weights_path or config.detection.weights
     detector = TreeDetector(
         weights_path=weights,
@@ -122,9 +127,11 @@ def run_single_inference(
 
     # 3. 流式分块推断与目标收集
     all_raw_detections: List[DetectionBox] = []
+    rep.stage("单木检测（滑动窗口推理）", total=len(windows))
     with rasterio.open(img_file) as src:
         valid_tile_count = 0
         for i, win in enumerate(windows):
+            rep.advance(i, len(windows))
             # 仅读取前 3 波段 (RGB)
             read_bands = min(3, bands)
             indexes = list(range(1, read_bands + 1))
@@ -143,9 +150,11 @@ def run_single_inference(
             )
             all_raw_detections.extend(boxes)
 
+    rep.advance(len(windows), len(windows))
     log.info("切片推理完毕: 有效前景切片={}/{} 原始检出目标框={}", valid_tile_count, len(windows), len(all_raw_detections))
 
     # 4. 全局跨切片边界 NMS 去重
+    rep.stage("跨切片去重与冠幅量化")
     merged_boxes = apply_nms(all_raw_detections, iou_threshold=detector.iou_threshold)
     log.info("跨切片 NMS 融合完毕: 去重保留植株目标数={}", len(merged_boxes))
     detector.release()
@@ -191,6 +200,7 @@ def run_single_inference(
         )
 
     # 7. 导出空间矢量与报表文件
+    rep.stage("导出单木成果")
     stem_name = img_file.stem
     vec_path = out_dir / f"{stem_name}_trees"
     saved_vec = export_tree_observations(
@@ -238,6 +248,7 @@ def run_single_inference(
         )
         save_run_manifest(out_dir, manifest)
         if run_qc_enabled:
+            rep.stage("成果质检")
             qc = run_qc(out_dir, full=False)
             summary.qc_status = qc.status
             manifest["summary"] = create_run_manifest(

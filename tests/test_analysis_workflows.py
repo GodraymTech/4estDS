@@ -370,3 +370,22 @@ def test_new_cli_commands_registered():
     assert result.exit_code == 0
     for command in ("inspect", "compare", "summarize", "qc", "evaluate", "package"):
         assert command in result.output
+
+
+def test_qc_temp_path_rule_ignores_user_folders_named_tmp():
+    """用户目录里恰好有名为 tmp 的文件夹时，不应被误判为“清单混入临时路径”。"""
+    import json
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir) / "tmp" / "run"
+        root.mkdir(parents=True)
+        vector_path = write_vector(_tree_frame([_tree(0, 0)]), root / "trees.geojson")
+        child = root / "child_manifest.json"
+        child.write_text(json.dumps({"path": str(vector_path)}), encoding="utf-8")  # 文本里含 /tmp/
+        save_run_manifest(root, create_run_manifest(
+            output_dir=root, operation="assess", summary=_summary(),
+            artifacts={"trees": [vector_path], "metadata": [child]},
+        ))
+        report = run_qc(root, root / "qc")
+        assert not any(issue.code == "TEMP_PATH_IN_MANIFEST" for issue in report.issues)
+        assert report.is_valid

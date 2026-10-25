@@ -24,6 +24,7 @@ from ..config import MhiAppConfig
 from ..contracts import RunSummary
 from ..invasion.segmenter import SpartinaSegmenter
 from ..log import get_logger
+from ..progress import Reporter, ensure_reporter
 from ..report.renderer import EcologicalReportRenderer
 from .infer import run_single_inference
 
@@ -60,7 +61,7 @@ def run_batch_inference(
     check_invasion: bool = False,
     invasion_weights: Optional[str | Path] = None,
     invasion_scale_options: Optional[dict] = None,
-    min_invasion_area_m2: float = 10.0,
+    min_invasion_area_m2: Optional[float] = None,
     file_glob: str = "*.tif",
     export_format: str = "shp",
     generate_report: bool = True,
@@ -73,8 +74,11 @@ def run_batch_inference(
     exclude_mask: Optional[str | Path] = None,
     valid_mask: Optional[str | Path] = None,
     area_crs: Optional[str] = None,
+    reporter: Optional[Reporter] = None,
 ) -> List[RunSummary]:
     """逐景执行并原子记录成功；失败项不会破坏已完成成果。"""
+    rep = ensure_reporter(reporter)
+    rep.stage("扫描影像与校验批处理账本")
     if resume and retry_failed:
         raise ValueError("--resume 与 --retry-failed 不能同时使用")
     started = time.time()
@@ -129,9 +133,13 @@ def run_batch_inference(
 
     spartina_segmenter = None
     if check_invasion and any(item[2] for item in tasks_by_image.values()):
+        rep.stage("加载米草分割模型")
         spartina_segmenter = SpartinaSegmenter(
             weights_path=invasion_weights or config.invasion.weights,
-            min_patch_area_m2=min_invasion_area_m2 or config.invasion.min_patch_area_m2,
+            min_patch_area_m2=(
+                min_invasion_area_m2 if min_invasion_area_m2 is not None
+                else config.invasion.min_patch_area_m2
+            ),
             conf_threshold=config.invasion.conf_threshold,
             area_crs=area_crs,
             **(invasion_scale_options or {
@@ -144,6 +152,7 @@ def run_batch_inference(
 
     summaries: List[RunSummary] = []
     for index, image in enumerate(images, 1):
+        rep.overall(index - 1, len(images), f"第 {index}/{len(images)} 景：{image.name}")
         fingerprint, prior, should_run, prior_status = tasks_by_image[image]
         target = output / image.stem
         if not should_run:
@@ -184,11 +193,13 @@ def run_batch_inference(
                 valid_mask=valid_mask,
                 area_crs=area_crs,
                 run_qc_enabled=False,
+                reporter=rep,
             )
             if check_invasion and spartina_segmenter is not None:
                 patches = spartina_segmenter.segment_image(
                     image, partial, export_format=export_format,
                     aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask,
+                    reporter=rep,
                 )
                 summary.invasion_patch_count = len(patches)
                 summary.invasion_total_area_hm2 = round(sum(patch.area_hm2 for patch in patches), 6)
@@ -199,6 +210,7 @@ def run_batch_inference(
                     summary.vector_paths["invasion_spartina"] = spartina_segmenter.last_artifacts.final_vector_path
                     summary.vector_paths["invasion_manifest"] = spartina_segmenter.last_artifacts.manifest_path
             if run_qc_enabled:
+                rep.stage("单景成果质检")
                 qc = run_qc(partial, full=False)
                 summary.qc_status = qc.status
                 if not qc.is_valid:
@@ -275,6 +287,8 @@ def run_batch_inference(
         ledger["updated_at"] = datetime.datetime.now().isoformat(timespec="seconds")
         write_json(ledger_path, ledger)
 
+    rep.overall(len(images), len(images), "全部影像已处理")
+    rep.stage("汇总统计与报告")
     elapsed_all = round(time.time() - started, 2)
     if summaries:
         pd.DataFrame([{

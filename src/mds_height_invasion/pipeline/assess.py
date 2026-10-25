@@ -10,6 +10,7 @@ from ..analysis.results import create_run_manifest, save_run_manifest
 from ..config import MhiAppConfig
 from ..contracts import RunSummary
 from ..invasion.segmenter import SpartinaSegmenter
+from ..progress import Reporter, ensure_reporter
 from ..report.renderer import EcologicalReportRenderer
 from .infer import run_single_inference
 
@@ -30,10 +31,13 @@ def run_assessment(
     valid_mask: str | Path | None = None,
     area_crs: str | None = None,
     run_qc_enabled: bool = True,
+    reporter: Reporter | None = None,
 ) -> RunSummary:
+    rep = ensure_reporter(reporter)
     started = time.time()
     image = Path(image_path)
     output = Path(output_dir)
+    rep.overall(0, 3, "单木识别与冠幅量化")
     summary = run_single_inference(
         image_path=image,
         output_dir=output,
@@ -48,7 +52,9 @@ def run_assessment(
         area_crs=area_crs,
         run_qc_enabled=False,
         write_manifest=False,
+        reporter=rep,
     )
+    rep.overall(1, 3, "互花米草斑块识别")
     scale_options = invasion_scale_options or {
         "tile_sizes": config.invasion.tile_sizes,
         "tile_levels": None if config.invasion.tile_sizes else config.invasion.tile_levels,
@@ -65,7 +71,10 @@ def run_assessment(
     patches = segmenter.segment_image(
         image, output, export_format=export_format,
         aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask,
+        reporter=rep,
     )
+    rep.overall(2, 3, "生成报告与质检")
+    rep.stage("生成综合评估报告")
     summary.invasion_patch_count = len(patches)
     summary.invasion_total_area_hm2 = round(sum(patch.area_hm2 for patch in patches), 6)
     if segmenter.last_artifacts:
@@ -99,6 +108,7 @@ def run_assessment(
     )
     save_run_manifest(output, manifest)
     if run_qc_enabled:
+        rep.stage("成果质检")
         qc = run_qc(output, full=False)
         summary.qc_status = qc.status
         manifest["summary"] = summary.__dict__
@@ -107,4 +117,5 @@ def run_assessment(
         save_run_manifest(output, manifest)
         if not qc.is_valid:
             raise RuntimeError(f"综合评估成果 QC 未通过: {qc.report_path}")
+    rep.overall(3, 3, "完成")
     return summary

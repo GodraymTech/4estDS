@@ -13,6 +13,7 @@ from ..analysis.results import (
     write_json,
 )
 from ..analysis.spatial import read_vector, write_vector
+from ..progress import Reporter, ensure_reporter
 
 
 def package_results(
@@ -21,16 +22,21 @@ def package_results(
     *,
     create_zip: bool = False,
     run_quality_checks: bool = True,
+    reporter: Reporter | None = None,
 ) -> dict:
+    rep = ensure_reporter(reporter)
     source_path = Path(source)
     output = Path(output_dir)
     if output.exists() and any(output.iterdir()):
         raise FileExistsError(f"交付目录必须为空: {output}")
     output.mkdir(parents=True, exist_ok=True)
+    if run_quality_checks:
+        rep.stage("交付前成果质检")
     qc = run_qc(source_path, output / "qc") if run_quality_checks else None
     if qc and not qc.is_valid:
         raise RuntimeError(f"成果 QC 未通过，已阻止交付: {qc.report_path}")
 
+    rep.stage("写入 GeoPackage 图层")
     gpkg_path = output / "ecological_results.gpkg"
     layers = []
     for kind, layer in (("trees", "trees"), ("invasion", "invasion")):
@@ -48,6 +54,7 @@ def package_results(
     if not layers:
         raise ValueError("没有可交付的矢量图层")
 
+    rep.stage("整理报告、表格与元数据")
     metadata_dir = output / "metadata"
     reports_dir = output / "reports"
     tables_dir = output / "tables"
@@ -85,6 +92,7 @@ def package_results(
         "files": [],
     }
     write_json(output / "package.json", package_manifest)
+    rep.stage("计算校验值并生成交付清单")
     files = []
     for item in sorted(output.rglob("*")):
         if item.is_file() and item.name != "package.json":
@@ -93,6 +101,7 @@ def package_results(
     write_json(output / "package.json", package_manifest)
     archive = None
     if create_zip:
+        rep.stage("生成 ZIP 归档")
         archive = output.with_suffix(".zip")
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
             for item in sorted(output.rglob("*")):
