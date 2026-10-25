@@ -15,8 +15,9 @@ import {
   DatabaseOutlined,
   BorderOutlined,
   AimOutlined,
+  AlertOutlined,
 } from "@ant-design/icons";
-import type { TempMapLayer } from "../../shared/api/types";
+import type { AssetRow, TempMapLayer } from "../../shared/api/types";
 import { endpoints } from "../../shared/api/endpoints";
 import { SPECIES_CODE_TO_CN } from "../../shared/lib/species";
 import union from "@turf/union";
@@ -39,7 +40,7 @@ export function VectorIngestModal({
   onSuccess,
   currentTractId,
 }: VectorIngestModalProps) {
-  const [channel, setChannel] = useState<"effective_area" | "tree_obs" | "library">("effective_area");
+  const [channel, setChannel] = useState<"effective_area" | "tree_obs" | "library" | "invasion_patches">("effective_area");
   const [submitting, setSubmitting] = useState(false);
 
   // 通道 1: 通用资产库状态
@@ -48,8 +49,15 @@ export function VectorIngestModal({
   const [assetDesc, setAssetDesc] = useState("");
 
   // 通道 2: 地块有效作业区状态
-  const [tractList, setTractList] = useState<Array<{ id: string; name: string }>>([]);
+  const [tractList, setTractList] = useState<Array<{ id: string; name: string; tract_id: string }>>([]);
   const [selectedTractId, setSelectedTractId] = useState<string | null>(null);
+
+  // 通道 4: 入侵种检测库状态
+  const [tiffList, setTiffList] = useState<AssetRow[]>([]);
+  const [selectedTiffKey, setSelectedTiffKey] = useState<string | null>(null);
+  const [invasionTractId, setInvasionTractId] = useState("");
+  const [invasionPhaseId, setInvasionPhaseId] = useState("");
+  const [invasionSpecies, setInvasionSpecies] = useState("spartina_alterniflora");
 
   // 初始化图层信息
   useEffect(() => {
@@ -59,13 +67,13 @@ export function VectorIngestModal({
     }
   }, [layer]);
 
-  // 加载地块列表并按地块唯一主键去重与格式化
+  // 加载地块与 TIFF 列表
   useEffect(() => {
     if (open) {
       endpoints.listTracts()
         .then((res: any[]) => {
           const seen = new Set<string>();
-          const list: Array<{ id: string; name: string }> = [];
+          const list: Array<{ id: string; name: string; tract_id: string }> = [];
           for (const t of res || []) {
             const id = t.tract_pk || t.tract_id;
             if (!id || seen.has(id)) continue;
@@ -76,13 +84,30 @@ export function VectorIngestModal({
             list.push({
               id,
               name: displayName,
+              tract_id: t.tract_id || id,
             });
           }
           setTractList(list);
-          if (currentTractId && list.some((t) => t.id === currentTractId)) {
-            setSelectedTractId(currentTractId);
+          if (currentTractId && list.some((t) => t.id === currentTractId || t.tract_id === currentTractId)) {
+            const matched = list.find((t) => t.id === currentTractId || t.tract_id === currentTractId);
+            setSelectedTractId(matched?.id ?? list[0]?.id ?? null);
           } else if (list.length > 0) {
             setSelectedTractId(list[0].id);
+          }
+        })
+        .catch(() => {});
+
+      endpoints.listAssets()
+        .then((rows) => {
+          const valid = (rows || []).filter((r) => r.tiff_id && r.phase_id && r.tract_id);
+          setTiffList(valid);
+          if (valid.length > 0) {
+            const matched = currentTractId
+              ? valid.find((r) => r.tract_id === currentTractId || r.tract_pk === currentTractId) || valid[0]
+              : valid[0];
+            setSelectedTiffKey(`${matched.phase_id}|${matched.tiff_id}`);
+            setInvasionTractId(matched.tract_id || "");
+            setInvasionPhaseId(matched.phase_id || "");
           }
         })
         .catch(() => {});
@@ -175,13 +200,48 @@ export function VectorIngestModal({
     }
   };
 
+  // 4. 存入入侵种检测库
+  const handleSaveToInvasionPatches = async () => {
+    const matchedTiff = selectedTiffKey
+      ? tiffList.find((r) => `${r.phase_id}|${r.tiff_id}` === selectedTiffKey)
+      : null;
+    const tractId = (matchedTiff?.tract_id || invasionTractId).trim();
+    const phaseId = (matchedTiff?.phase_id || invasionPhaseId).trim();
+    const tiffId = matchedTiff?.tiff_id || null;
+
+    if (!tractId || !phaseId) {
+      message.warning("请选择目标影像或填写地块与时相");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await endpoints.ingestInvasionLayer({
+        tract_id: tractId,
+        phase_id: phaseId,
+        tiff_id: tiffId,
+        species: invasionSpecies,
+        geojson: layer.geojson,
+      });
+      message.success(`已入库 ${res.saved_count} 个斑块（${res.total_area_hm2.toFixed(4)} hm²）`);
+      onSuccess?.();
+      onClose();
+    } catch (err: any) {
+      message.error(err.message || "写入入侵种检测库失败");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSubmit = () => {
     if (channel === "library") {
       handleSaveToLibrary();
     } else if (channel === "effective_area") {
       handleSaveToEffectiveArea();
+    } else if (channel === "invasion_patches") {
+      handleSaveToInvasionPatches();
     } else {
-      message.info("单木台账沉淀请前往【台账管理】页面执行精准树种别名映射与批量建档");
+      message.info("单木台账沉淀请前往【台账】页面导入外源检测框");
       onClose();
     }
   };
@@ -192,27 +252,33 @@ export function VectorIngestModal({
       title={
         <Space size={8}>
           <DatabaseOutlined style={{ color: "#38bdf8" }} />
-          <span>矢量数据存入数据库</span>
+          <span>将矢量存入数据库</span>
         </Space>
       }
       onCancel={onClose}
       onOk={handleSubmit}
       confirmLoading={submitting}
-      okText="确认入库"
+      okText="确认"
       cancelText="取消"
-      width={520}
+      width={550}
       destroyOnClose
     >
-      <div style={{ marginBottom: 16 }}>
+      <div style={{ marginBottom: 14 }}>
         <Paragraph type="secondary" style={{ fontSize: 13, margin: 0 }}>
-          将 <b>{layer.name}</b>（{layer.featureCount} 个要素，类型: {layer.geometryTypes?.join("/") || "要素"}）转化为永久受控的业务资产。
+          将 <b>{layer.name}</b>（{layer.featureCount} 个要素，类型: {layer.geometryTypes?.join("/") || "要素"}）写入目标业务数据表。
         </Paragraph>
       </div>
 
       <Radio.Group
         value={channel}
         onChange={(e) => setChannel(e.target.value)}
-        style={{ width: "100%", display: "flex", flexDirection: "column", gap: 10, marginBottom: 16 }}
+        style={{
+          width: "100%",
+          display: "grid",
+          gridTemplateColumns: "1fr 1fr",
+          gap: 10,
+          marginBottom: 16,
+        }}
       >
         <Card
           size="small"
@@ -227,10 +293,10 @@ export function VectorIngestModal({
           <Radio value="effective_area" style={{ width: "100%" }}>
             <Space direction="vertical" size={2} style={{ width: "100%" }}>
               <div style={{ fontWeight: 600, fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
-                <BorderOutlined style={{ color: "#f59e0b" }} /> 表1: 地块有效面积 (巡检红线)
+                <BorderOutlined style={{ color: "#f59e0b" }} /> 表1: 地块有效面积
               </div>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                仅当矢量数据用于勾勒出地块的「有效区域」的边界时勾选。
+                勾勒「有效作业区域」红线边界
               </Text>
             </Space>
           </Radio>
@@ -252,7 +318,29 @@ export function VectorIngestModal({
                 <AimOutlined style={{ color: "#10b981" }} /> 表2: 单木观测台账
               </div>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                仅当矢量数据用于单株定位和轮廓识别时勾选。请先确保「树种名」标准化。
+                单株定位与树冠轮廓记录
+              </Text>
+            </Space>
+          </Radio>
+        </Card>
+
+        <Card
+          size="small"
+          hoverable
+          onClick={() => setChannel("invasion_patches")}
+          style={{
+            borderColor: channel === "invasion_patches" ? "#38bdf8" : undefined,
+            background: channel === "invasion_patches" ? "rgba(56, 189, 248, 0.06)" : undefined,
+            cursor: "pointer",
+          }}
+        >
+          <Radio value="invasion_patches" style={{ width: "100%" }}>
+            <Space direction="vertical" size={2} style={{ width: "100%" }}>
+              <div style={{ fontWeight: 600, fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
+                <AlertOutlined style={{ color: "#eb2f96" }} /> 表3: 入侵种检测库
+              </div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                存入互花米草等入侵种斑块多边形
               </Text>
             </Space>
           </Radio>
@@ -271,10 +359,10 @@ export function VectorIngestModal({
           <Radio value="library" style={{ width: "100%" }}>
             <Space direction="vertical" size={2} style={{ width: "100%" }}>
               <div style={{ fontWeight: 600, fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
-                <DatabaseOutlined style={{ color: "#38bdf8" }} /> 表3: 通用矢量资产
+                <DatabaseOutlined style={{ color: "#38bdf8" }} /> 表4: 通用矢量资产
               </div>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                其他用途的矢量对象。
+                存储其他不便归类的矢量数据
               </Text>
             </Space>
           </Radio>
@@ -388,6 +476,67 @@ export function VectorIngestModal({
             <Text type="secondary" style={{ fontSize: 11, display: "block", marginTop: 8 }}>
               矢量对象的属性字段中，树种名称支持：中文全称（如“秋茄”）、英文代码（如“QQ”/“qq”）。
             </Text>
+          </div>
+        </Space>
+      )}
+
+      {channel === "invasion_patches" && (
+        <Space direction="vertical" style={{ width: "100%" }} size={10}>
+          {!hasPolygons && (
+            <Alert
+              type="warning"
+              showIcon
+              message="未检测到面状多边形要素"
+              description="入侵种斑块要求为多边形几何（Polygon / MultiPolygon）。"
+            />
+          )}
+          <div style={{ display: "grid", gridTemplateColumns: "70px 1fr", alignItems: "center", gap: 10 }}>
+            <Text style={{ fontSize: 12, fontWeight: 500 }}>关联影像*</Text>
+            <Select
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              value={selectedTiffKey || undefined}
+              placeholder="选择已入库 TIFF 影像（自动绑定地块与时相）"
+              onChange={(val) => {
+                setSelectedTiffKey(val || null);
+                const found = tiffList.find((r) => `${r.phase_id}|${r.tiff_id}` === val);
+                if (found) {
+                  setInvasionTractId(found.tract_id || "");
+                  setInvasionPhaseId(found.phase_id || "");
+                }
+              }}
+              style={{ width: "100%" }}
+              options={tiffList.map((r) => ({
+                value: `${r.phase_id}|${r.tiff_id}`,
+                label: `${r.tract_id} · ${r.phase_id} · ${r.image_name || r.tiff_id}`,
+              }))}
+            />
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "70px 1fr 50px 140px", alignItems: "center", gap: 10 }}>
+            <Text style={{ fontSize: 12, fontWeight: 500 }}>地块名称</Text>
+            <Input
+              value={invasionTractId}
+              onChange={(e) => setInvasionTractId(e.target.value)}
+              placeholder="例如: 淇澳岛"
+            />
+            <Text style={{ fontSize: 12, fontWeight: 500 }}>时相</Text>
+            <Input
+              value={invasionPhaseId}
+              onChange={(e) => setInvasionPhaseId(e.target.value)}
+              placeholder="例如: 202604"
+            />
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "70px 1fr", alignItems: "center", gap: 10 }}>
+            <Text style={{ fontSize: 12, fontWeight: 500 }}>目标物种*</Text>
+            <Select
+              value={invasionSpecies}
+              onChange={setInvasionSpecies}
+              style={{ width: "100%" }}
+              options={[
+                { value: "spartina_alterniflora", label: "互花米草" },
+              ]}
+            />
           </div>
         </Space>
       )}

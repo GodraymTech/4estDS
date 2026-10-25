@@ -75,6 +75,8 @@ class Tiff(Base):
     nodata: Mapped[float | None] = mapped_column(Float)                                                # 无效值 / 背景填充值
     inference_status: Mapped[str] = mapped_column(String, default="pending")                          # 推理状态 (pending / inferred)
     active_run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.run_id", ondelete="SET NULL"))  # 当前发布的推理 Run 外键
+    note: Mapped[str] = mapped_column(Text, default="")                                                # 资产备注
+    tag: Mapped[str] = mapped_column(Text, default="[]")                                               # 资产标签 JSON 字符串列表
     created_at: Mapped[str] = mapped_column(String, nullable=False)                                    # 创建时间 (ISO 8601)
     updated_at: Mapped[str] = mapped_column(String, nullable=False)                                    # 更新时间 (ISO 8601)
 
@@ -183,3 +185,24 @@ class TreeObservation(Base):
     created_at: Mapped[str] = mapped_column(String, nullable=False)                                                    # 创建时间 (ISO 8601)
 
     individual: Mapped[TreeIndividual | None] = relationship(back_populates="observations")
+
+
+class InvasionPatch(Base):
+    __tablename__ = "invasion_patches"
+    __table_args__ = (
+        ForeignKeyConstraint(["tiff_id", "phase_id"], ["tiffs.tiff_id", "tiffs.phase_id"], ondelete="SET NULL"),
+    )
+
+    patch_uid: Mapped[str] = mapped_column(String, primary_key=True)                                                   # 全局唯一斑块主键
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("runs.run_id", ondelete="CASCADE"))                          # 来源推理/导入 Run 外键
+    tract_phase_pk: Mapped[str] = mapped_column(ForeignKey("tract_phases.tract_phase_pk", ondelete="CASCADE"))          # 所属地块时相外键
+    tiff_id: Mapped[str | None] = mapped_column(String)                                                                 # 关联 TIFF 影像 ID
+    phase_id: Mapped[str | None] = mapped_column(String)                                                                # 关联时相 ID
+    species: Mapped[str] = mapped_column(String, default="互花米草")                                                     # 入侵物种名称
+    confidence: Mapped[float] = mapped_column(Float, default=1.0)                                                       # 模型分割置信度
+    area_m2: Mapped[float] = mapped_column(Float, default=0.0)                                                          # 斑块物理面积 (m²)
+    perimeter_m: Mapped[float] = mapped_column(Float, default=0.0)                                                      # 斑块物理周长 (m)
+    shape_index: Mapped[float] = mapped_column(Float, default=1.0)                                                      # 景观形状指数 (Shape Index)
+    polygon_geom: Mapped[str] = mapped_column(Text, nullable=False)                                                     # WGS84 多边形几何 (GeoJSON)
+    created_at: Mapped[str] = mapped_column(String, nullable=False)                                                     # 创建时间 (ISO 8601)
+

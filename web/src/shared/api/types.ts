@@ -99,6 +99,8 @@ export interface JobHistoryItem {
   effective_area_hm2?: number | null;
   area_unit?: string | null;
   observation_count: number;
+  invasion_patch_count?: number;
+  invasion_area_hm2?: number;
   error?: string | null;
   metrics?: Record<string, unknown>;
 }
@@ -165,11 +167,17 @@ export interface BatchInferItem {
   image_key?: string;
   input_path?: string;
   arch?: string;
-  task_type?: "fast" | "fine";
+  task_type?: "fast" | "fine" | "invasion";
   phase_id?: string;
   tract_id?: string;
   tile_size?: number;
+  tile_levels?: number;
+  tile_sizes?: string;
   overlap_rate?: number;
+  min_area_m2?: number;
+  invasion_species?: string;
+  conf_threshold?: number;
+  model_input_size?: number;
   dsm?: string;
   dem?: string;
   las?: string;
@@ -240,6 +248,12 @@ export interface AssetRow {
   effective_area_hm2?: number | null;
   area_unit?: string | null;
   observation_count: number;
+  invasion_patch_count?: number;
+  invasion_area_hm2?: number;
+  inferred_types?: ("tree_only" | "tree_species" | "invasion")[];
+  note?: string;
+  tag?: string[];
+  active_run_model_arch?: string | null;
   detected_at?: string | null;
   pixel_width?: number | null;
   pixel_height?: number | null;
@@ -373,6 +387,9 @@ export interface AssetTiffCreate {
   tract_id?: string | null;
   phase_id?: string | null;
   image_name?: string | null;
+  vector_path?: string | null;
+  note?: string | null;
+  tag?: string[] | null;
 }
 
 export interface AssetPatch {
@@ -384,6 +401,9 @@ export interface AssetPatch {
   image_name?: string | null;
   new_path?: string | null;
   tiff_type?: "normal" | "tiled" | "ext_ovr" | "COG" | "invalid" | null;
+  inference_status?: string | null;
+  note?: string | null;
+  tag?: string[] | null;
 }
 
 export type GeometryKind = "point" | "crown";
@@ -932,4 +952,120 @@ export interface DatabaseImportServerRequest {
   custom_name?: string;
   switch_now?: boolean;
 }
+
+export type InvasionManagementStatus = "pending" | "treating" | "cleared";
+export type InvasionRiskLevel = "high" | "medium" | "low";
+
+export interface InvasionTractItem {
+  tract_pk: string;
+  tract_phase_pk: string;
+  region_id?: string | null;
+  city?: string | null;
+  county?: string | null;
+  town?: string | null;
+  tract_id: string;
+  phase_id: string;
+  tiff_id?: string | null;
+  file_name?: string | null;
+  source_path?: string | null;
+  active_run_id?: string | null;
+  center_lng?: number | null;
+  center_lat?: number | null;
+  effective_area_hm2?: number | null;
+  boundary_geom?: Record<string, any> | null;
+  effective_geom?: Record<string, any> | null;
+  footprint_geom?: Record<string, any> | null;
+  tiffs?: Array<{
+    tiff_id: string;
+    phase_id?: string;
+    file_name?: string | null;
+    source_path?: string | null;
+    active_run_id?: string | null;
+    footprint_geom?: Record<string, any> | null;
+    effective_area_hm2?: number | null;
+    area_hm2?: number | null;
+    gsd?: number | null;
+    pixel_width?: number | null;
+    pixel_height?: number | null;
+    patch_count?: number;
+    invasion_area_hm2?: number;
+    note?: string;
+    tag?: string[];
+  }>;
+  patch_count: number;
+  total_area_m2: number;
+  total_area_hm2: number;
+  max_patch_area_m2: number;
+  mean_shape_index: number;
+  mean_confidence?: number;
+  infestation_ratio_percent: number;
+  high_risk_count: number;
+  medium_risk_count: number;
+  low_risk_count: number;
+  pending_count: number;
+  treating_count: number;
+  cleared_count: number;
+  species_list: string[];
+}
+
+export interface InvasionPatchProperties {
+  patch_uid: string;
+  patch_id: string;
+  run_id?: string | null;
+  tract_phase_pk: string;
+  tract_id?: string | null;
+  tiff_id?: string | null;
+  phase_id?: string | null;
+  species: string;
+  confidence: number;
+  area_m2: number;
+  area_hm2: number;
+  perimeter_m: number;
+  shape_index: number;
+  source_levels?: string;
+  management_status: InvasionManagementStatus;
+  risk_level: InvasionRiskLevel;
+  center_lng: number;
+  center_lat: number;
+  notes?: string;
+  updated_at?: string;
+  [k: string]: any;
+}
+
+export interface InvasionPatchFeature {
+  type: "Feature";
+  id: string;
+  geometry: {
+    type: "Polygon" | "MultiPolygon";
+    coordinates: any;
+  };
+  properties: InvasionPatchProperties;
+}
+
+export interface InvasionSummary {
+  patch_count: number;
+  total_area_m2: number;
+  total_area_hm2: number;
+  max_patch_area_m2: number;
+  mean_shape_index: number;
+  effective_area_hm2: number;
+  infestation_ratio_percent: number;
+  high_risk_count: number;
+  high_risk_area_m2: number;
+  medium_risk_count: number;
+  medium_risk_area_m2: number;
+  low_risk_count: number;
+  low_risk_area_m2: number;
+  pending_count: number;
+  treating_count: number;
+  cleared_count: number;
+}
+
+export interface InvasionPatchCollectionResponse {
+  type: "FeatureCollection";
+  tract_phase_pk?: string | null;
+  features: InvasionPatchFeature[];
+  summary: InvasionSummary;
+}
+
 

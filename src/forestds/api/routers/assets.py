@@ -179,6 +179,12 @@ def list_assets(db_url: str | None = Depends(get_db_url)) -> list[AssetRow]:
                 area_hm2=(row.get("area_hm2") if (row.get("area_hm2") is not None and row.get("area_hm2") > 0) else (row.get("footprint_area_hm2") or row.get("tiff_effective_area_hm2"))),
                 geo_area=(row.get("area_hm2") if (row.get("area_hm2") is not None and row.get("area_hm2") > 0) else (row.get("footprint_area_hm2") or row.get("tiff_effective_area_hm2"))),
                 observation_count=int(row.get("observation_count") or 0),
+                invasion_patch_count=int(row.get("invasion_patch_count") or 0),
+                invasion_area_hm2=float(row.get("invasion_area_hm2") or 0.0),
+                inferred_types=row.get("inferred_types") or [],
+                note=str(row.get("note") or ""),
+                tag=row.get("tag") or [],
+                active_run_model_arch=row.get("active_run_model_arch"),
                 detected_at=row.get("detected_at"),
                 pixel_width=row.get("pixel_width"),
                 pixel_height=row.get("pixel_height"),
@@ -508,14 +514,32 @@ def create_tiff_asset(body: AssetTiffCreate, db_url: str | None = Depends(get_db
         image_path=image_path,
     )
     image_name = _image_stem(body.image_name or inspected.image_name or image_path)
-    if image_name:
+    if image_name or body.note is not None or body.tag is not None:
         conn = _connect(db_url)
         try:
-            conn.execute(
-                "UPDATE tiffs SET file_name=?, updated_at=datetime('now') "
-                "WHERE phase_id=? AND (path_versions LIKE ? OR path_versions LIKE ?)",
-                (image_name, phase_id, f"%{image_path}%", f"%{body.input_path}%"),
-            )
+            tiff_row = conn.execute(
+                "SELECT tiff_id, note, tag FROM tiffs WHERE phase_id=? AND (path_versions LIKE ? OR path_versions LIKE ?) ORDER BY updated_at DESC LIMIT 1",
+                (phase_id, f"%{image_path}%", f"%{body.input_path}%"),
+            ).fetchone()
+            if tiff_row:
+                next_note = body.note.strip() if body.note is not None else (tiff_row["note"] or "")
+                existing_tags = _loads(tiff_row["tag"], [])
+                if not isinstance(existing_tags, list):
+                    existing_tags = []
+                if body.tag is not None:
+                    merged_tags: list[str] = [str(t).strip() for t in existing_tags if str(t).strip()]
+                    for t in body.tag:
+                        clean_t = str(t).strip()
+                        if clean_t and clean_t not in merged_tags:
+                            merged_tags.append(clean_t)
+                    next_tag_json = _dump(merged_tags)
+                else:
+                    next_tag_json = _dump(existing_tags)
+                conn.execute(
+                    "UPDATE tiffs SET file_name=COALESCE(?, file_name), note=?, tag=?, updated_at=datetime('now') "
+                    "WHERE phase_id=? AND tiff_id=?",
+                    (image_name, next_note, next_tag_json, phase_id, tiff_row["tiff_id"]),
+                )
             conn.commit()
         finally:
             conn.close()
@@ -786,11 +810,24 @@ def patch_tiff(
                 raise HTTPException(status_code=400, detail="时相格式无效，须为 8 位数字（如 20260711）")
 
         current_tract_pk, target_tract_pk = _resolve_tract_target(conn, phase_id, tiff_id, body)
+        next_note = body.note if body.note is not None else (row["note"] if "note" in row.keys() else "")
+        if body.tag is not None:
+            clean_tags: list[str] = []
+            for t in body.tag:
+                ct = str(t).strip()
+                if ct and ct not in clean_tags:
+                    clean_tags.append(ct)
+            next_tag_json = _dump(clean_tags)
+        else:
+            next_tag_json = row["tag"] if "tag" in row.keys() else "[]"
+        next_inf_status = body.inference_status if body.inference_status is not None else row["inference_status"]
+
         conn.execute(
             "UPDATE tiffs SET file_name=COALESCE(?, file_name), path_versions=?, "
-            "tiff_type=COALESCE(?, tiff_type), updated_at=datetime('now') "
+            "tiff_type=COALESCE(?, tiff_type), inference_status=COALESCE(?, inference_status), "
+            "note=?, tag=?, updated_at=datetime('now') "
             "WHERE phase_id=? AND tiff_id=?",
-            (image_name, path_versions, tiff_type, phase_id, tiff_id),
+            (image_name, path_versions, tiff_type, next_inf_status, next_note, next_tag_json, phase_id, tiff_id),
         )
         if target_tract_pk != current_tract_pk or new_phase_id != phase_id:
             writer.relocate_tiff(
@@ -843,6 +880,7 @@ def delete_tiff(
         if int(count) > 0 and not force:
             raise HTTPException(status_code=409, detail=f"将移除 {count} 株推理结果、观测和相关运行记录，再次确认")
         conn.execute("DELETE FROM tree_observations WHERE phase_id=? AND tiff_id=?", (phase_id, tiff_id))
+        conn.execute("DELETE FROM invasion_patches WHERE phase_id=? AND tiff_id=?", (phase_id, tiff_id))
         conn.execute("DELETE FROM runs WHERE phase_id=? AND tiff_id=?", (phase_id, tiff_id))
         conn.execute("DELETE FROM tiffs WHERE phase_id=? AND tiff_id=?", (phase_id, tiff_id))
         phase_children = conn.execute(
@@ -1028,32 +1066,81 @@ VECTOR_STORAGE_DIR = Path("data/vector_layers").resolve()
 VECTOR_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
 
-@router.get("/custom-vectors", response_model=list[CustomVectorLayerItem], summary="获取所有自定义通用矢量资产")
+@router.get("/custom-vectors", response_model=list[CustomVectorLayerItem], summary="获取所有自定义通用矢量资产与入侵种检测库图层")
 def list_custom_vectors_endpoint(db_url: str | None = Depends(get_db_url)) -> list[CustomVectorLayerItem]:
     from ...db.schema import get_db_connection
     conn = get_db_connection(db_url)
-    rows = conn.execute(
-        "SELECT layer_id, name, category, tract_id, feature_count, geometry_types, bbox_json, style_json, file_size_bytes, created_at, updated_at "
-        "FROM custom_vector_layers ORDER BY updated_at DESC"
-    ).fetchall()
-    out = []
-    for r in rows:
-        out.append(
-            CustomVectorLayerItem(
-                layer_id=r["layer_id"],
-                name=r["name"],
-                category=r["category"],
-                tract_id=r["tract_id"] if "tract_id" in r.keys() else None,
-                feature_count=r["feature_count"],
-                geometry_types=json.loads(r["geometry_types"] or "[]"),
-                bbox=json.loads(r["bbox_json"]) if r["bbox_json"] else None,
-                style_config=json.loads(r["style_json"] or "{}"),
-                file_size_bytes=r["file_size_bytes"],
-                created_at=r["created_at"],
-                updated_at=r["updated_at"],
+    try:
+        rows = conn.execute(
+            "SELECT layer_id, name, category, tract_id, feature_count, geometry_types, bbox_json, style_json, file_size_bytes, created_at, updated_at "
+            "FROM custom_vector_layers ORDER BY updated_at DESC"
+        ).fetchall()
+        out = []
+        for r in rows:
+            out.append(
+                CustomVectorLayerItem(
+                    layer_id=r["layer_id"],
+                    name=r["name"],
+                    category=r["category"],
+                    tract_id=r["tract_id"] if "tract_id" in r.keys() else None,
+                    feature_count=r["feature_count"],
+                    geometry_types=json.loads(r["geometry_types"] or "[]"),
+                    bbox=json.loads(r["bbox_json"]) if r["bbox_json"] else None,
+                    style_config=json.loads(r["style_json"] or "{}"),
+                    file_size_bytes=r["file_size_bytes"],
+                    created_at=r["created_at"],
+                    updated_at=r["updated_at"],
+                )
             )
-        )
-    return out
+
+        # 同时列出表3: 入侵种检测库 (invasion_patches) 中的矢量斑块集合
+        inv_rows = conn.execute(
+            """
+            SELECT
+                ip.tract_phase_pk,
+                COALESCE(ip.tiff_id, '') AS tiff_id,
+                MAX(ip.phase_id) AS phase_id,
+                COUNT(*) AS feature_count,
+                MIN(ip.created_at) AS created_at,
+                MAX(ip.created_at) AS updated_at,
+                SUM(LENGTH(ip.polygon_geom)) AS approx_bytes,
+                tp.tract_id,
+                tp.tract_pk,
+                tf.file_name,
+                tf.footprint_bbox
+            FROM invasion_patches ip
+            LEFT JOIN tract_phases tp ON tp.tract_phase_pk = ip.tract_phase_pk
+            LEFT JOIN tiffs tf ON tf.tract_phase_pk = ip.tract_phase_pk AND tf.tiff_id = ip.tiff_id
+            GROUP BY ip.tract_phase_pk, COALESCE(ip.tiff_id, '')
+            ORDER BY MAX(ip.created_at) DESC
+            """
+        ).fetchall()
+        for ir in inv_rows:
+            tp_pk = ir["tract_phase_pk"]
+            tid = ir["tiff_id"] or ""
+            layer_id = f"inv__{tp_pk}__{tid}"
+            stem = _image_stem(ir["file_name"]) or tid or ir["tract_id"] or tp_pk
+            phase_label = ir["phase_id"] or ""
+            layer_name = f"{stem} · 入侵斑块 ({phase_label})" if phase_label else f"{stem} · 入侵斑块"
+            bbox_val = json.loads(ir["footprint_bbox"]) if ir["footprint_bbox"] else None
+            out.append(
+                CustomVectorLayerItem(
+                    layer_id=layer_id,
+                    name=layer_name,
+                    category="入侵种检测库",
+                    tract_id=ir["tract_id"] or ir["tract_pk"],
+                    feature_count=int(ir["feature_count"] or 0),
+                    geometry_types=["Polygon"],
+                    bbox=bbox_val,
+                    style_config={},
+                    file_size_bytes=int(ir["approx_bytes"] or 0),
+                    created_at=ir["created_at"] or "",
+                    updated_at=ir["updated_at"] or "",
+                )
+            )
+        return out
+    finally:
+        conn.close()
 
 
 @router.post("/custom-vectors", response_model=CustomVectorLayerItem, summary="保存矢量图层到通用资产库")
@@ -1138,9 +1225,77 @@ def create_custom_vector_endpoint(
     )
 
 
-@router.get("/custom-vectors/{layer_id}", response_model=CustomVectorLayerDetailOut, summary="获取指定自定义矢量的完整内容")
+@router.get("/custom-vectors/{layer_id}", response_model=CustomVectorLayerDetailOut, summary="获取指定自定义矢量或入侵种检测库图层的完整内容")
 def get_custom_vector_endpoint(layer_id: str, db_url: str | None = Depends(get_db_url)) -> CustomVectorLayerDetailOut:
     from ...db.schema import get_db_connection
+
+    if layer_id.startswith("inv__"):
+        from shapely.geometry import shape
+        from ...db import reader
+
+        parts = layer_id.split("__", 2)
+        if len(parts) < 2:
+            raise HTTPException(status_code=400, detail="无效的入侵种图层 ID")
+        tp_pk = parts[1]
+        tid = parts[2] if len(parts) >= 3 and parts[2] else None
+        fc = reader.fetch_invasion_patches(tract_phase_pk=tp_pk, tiff_id=tid, url=db_url)
+        feats = fc.get("features") or []
+        if not feats:
+            raise HTTPException(status_code=404, detail="指定的入侵种斑块图层不存在")
+
+        bounds_list = []
+        for f in feats:
+            geom = f.get("geometry")
+            if geom:
+                try:
+                    s = shape(geom)
+                    if not s.is_empty:
+                        bounds_list.append(s.bounds)
+                except Exception:
+                    pass
+        total_bbox = None
+        if bounds_list:
+            total_bbox = [
+                round(min(b[0] for b in bounds_list), 6),
+                round(min(b[1] for b in bounds_list), 6),
+                round(max(b[2] for b in bounds_list), 6),
+                round(max(b[3] for b in bounds_list), 6),
+            ]
+        first_props = feats[0].get("properties") or {}
+        tract_id_val = first_props.get("tract_id")
+        phase_id_val = first_props.get("phase_id") or ""
+        created_at_val = first_props.get("created_at") or ""
+
+        conn = get_db_connection(db_url)
+        try:
+            tf_row = None
+            if tid:
+                tf_row = conn.execute(
+                    "SELECT file_name FROM tiffs WHERE tract_phase_pk=? AND tiff_id=? LIMIT 1",
+                    (tp_pk, tid),
+                ).fetchone()
+            stem = (_image_stem(tf_row["file_name"]) if tf_row else None) or tid or tract_id_val or tp_pk
+        finally:
+            conn.close()
+
+        layer_name = f"{stem} · 入侵斑块 ({phase_id_val})" if phase_id_val else f"{stem} · 入侵斑块"
+        geojson_obj = {"type": "FeatureCollection", "features": feats}
+        raw_bytes = len(json.dumps(geojson_obj, ensure_ascii=False).encode("utf-8"))
+        return CustomVectorLayerDetailOut(
+            layer_id=layer_id,
+            name=layer_name,
+            category="入侵种检测库",
+            tract_id=tract_id_val,
+            feature_count=len(feats),
+            geometry_types=["Polygon"],
+            bbox=total_bbox,
+            style_config={},
+            file_size_bytes=raw_bytes,
+            created_at=created_at_val,
+            updated_at=created_at_val,
+            geojson=geojson_obj,
+        )
+
     conn = get_db_connection(db_url)
     row = conn.execute(
         "SELECT * FROM custom_vector_layers WHERE layer_id = ?",
@@ -1228,10 +1383,33 @@ def update_custom_vector_endpoint(
     )
 
 
-@router.delete("/custom-vectors/{layer_id}", summary="删除自定义矢量图层")
+@router.delete("/custom-vectors/{layer_id}", summary="删除自定义矢量图层或入侵种检测库斑块集合")
 def delete_custom_vector_endpoint(layer_id: str, db_url: str | None = Depends(get_db_url)):
     from ...db.schema import get_db_connection
     conn = get_db_connection(db_url)
+    if layer_id.startswith("inv__"):
+        parts = layer_id.split("__", 2)
+        if len(parts) < 2:
+            conn.close()
+            raise HTTPException(status_code=400, detail="无效的入侵种图层 ID")
+        tp_pk = parts[1]
+        tid = parts[2] if len(parts) >= 3 and parts[2] else None
+        try:
+            with conn:
+                if tid:
+                    conn.execute(
+                        "DELETE FROM invasion_patches WHERE tract_phase_pk=? AND tiff_id=?",
+                        (tp_pk, tid),
+                    )
+                else:
+                    conn.execute(
+                        "DELETE FROM invasion_patches WHERE tract_phase_pk=? AND (tiff_id IS NULL OR tiff_id='')",
+                        (tp_pk,),
+                    )
+        finally:
+            conn.close()
+        return {"status": "ok", "deleted_layer_id": layer_id}
+
     row = conn.execute(
         "SELECT file_path FROM custom_vector_layers WHERE layer_id = ?",
         (layer_id,),

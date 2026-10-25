@@ -119,7 +119,7 @@ function JobQueuePanel({
                             disabled={!submitted.length}
                             className="task-pill-btn task-pill-btn--clear"
                         >
-                            清空记录
+                            清空队列
                         </Button>
                     </Popconfirm>
                     <Button
@@ -208,8 +208,10 @@ function SubmittedJobsTable({
             title: "切片尺寸",
             dataIndex: "tileSize",
             key: "tileSize",
-            width: 86,
-            render: (v: number | null | undefined) => <span className="mono">{v ? `${v}` : "自适应"}</span>,
+            width: 110,
+            render: (v: number | null | undefined, r: SubmittedJob) => (
+                <span className="mono">{r.tileSizes || (v ? `${v}` : "自适应")}</span>
+            ),
         },
         {
             title: "重叠率",
@@ -270,9 +272,17 @@ function HistoryJobs({ onSelect }: { onSelect: (jobId: string) => void }) {
             title: "类型",
             dataIndex: "task_type",
             key: "task_type",
-            width: 64,
-            render: (value: string) =>
-                value === "review" ? "复核" : value === "infer" ? "推理" : value === "batch" ? "批量" : value,
+            width: 68,
+            render: (value: string, r: JobHistoryItem) => {
+                if (
+                    r.model_arch === "spartina_seg" ||
+                    r.metrics?.task_type === "invasion" ||
+                    (r.invasion_patch_count ?? 0) > 0
+                ) {
+                    return <Tag color="magenta" style={{ margin: 0 }}>入侵</Tag>;
+                }
+                return value === "review" ? "复核" : value === "infer" ? "推理" : value === "batch" ? "批量" : value;
+            },
         },
         {
             title: "状态",
@@ -312,6 +322,9 @@ function HistoryJobs({ onSelect }: { onSelect: (jobId: string) => void }) {
 function RuntimeView({ jobId }: { jobId?: string }) {
     const { data } = useJob(jobId);
     const navigate = useNavigate();
+    const isInvasionJob = data?.metrics?.task_type === "invasion";
+    const invasionTractId = (data?.metrics?.tract_id as string | undefined) || data?.tract_id;
+    const invasionPhaseId = data?.metrics?.phase_id as string | undefined;
 
     return (
         <>
@@ -322,13 +335,28 @@ function RuntimeView({ jobId }: { jobId?: string }) {
                     {data?.status ? <StatusTag status={data.status} /> : null}
                 </div>
                 {jobId && data?.status === "succeeded" ? (
-                    <Button
-                        size="small"
-                        type="primary"
-                        onClick={() => navigate(`/review?run_id=${encodeURIComponent(jobId)}`)}
-                    >
-                        去复核
-                    </Button>
+                    isInvasionJob ? (
+                        <Button
+                            size="small"
+                            type="primary"
+                            onClick={() => {
+                                const sp = new URLSearchParams();
+                                if (invasionTractId) sp.set("tract_id", invasionTractId);
+                                if (invasionPhaseId) sp.set("phase_id", invasionPhaseId);
+                                navigate(`/invasion?${sp.toString()}`);
+                            }}
+                        >
+                            去入侵工作台
+                        </Button>
+                    ) : (
+                        <Button
+                            size="small"
+                            type="primary"
+                            onClick={() => navigate(`/review?run_id=${encodeURIComponent(jobId)}`)}
+                        >
+                            去复核
+                        </Button>
+                    )
                 ) : null}
             </div>
 
@@ -337,13 +365,29 @@ function RuntimeView({ jobId }: { jobId?: string }) {
                     <RuntimeMetrics status={data} jobId={jobId} />
                     <RuntimeLogs jobId={jobId} status={data?.status} />
                     {jobId && data?.status === "succeeded" ? (
-                        <div className="task-result-actions" style={{ marginTop: 12, display: "flex", justifyContent: "flex-end" }}>
+                        <div className="task-result-actions" style={{ marginTop: 12, display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                            {isInvasionJob && (
+                                <Button
+                                    onClick={() => navigate(`/ledger?q=${encodeURIComponent("入侵种")}`)}
+                                >
+                                    入侵台账记录
+                                </Button>
+                            )}
                             <Button
                                 type="primary"
                                 icon={<FolderOpenOutlined />}
-                                onClick={() => navigate(`/ledger?run_id=${encodeURIComponent(jobId)}`)}
+                                onClick={() => {
+                                    if (isInvasionJob) {
+                                        const sp = new URLSearchParams();
+                                        if (invasionTractId) sp.set("tract_id", invasionTractId);
+                                        if (invasionPhaseId) sp.set("phase_id", invasionPhaseId);
+                                        navigate(`/invasion?${sp.toString()}`);
+                                    } else {
+                                        navigate(`/ledger?run_id=${encodeURIComponent(jobId)}`);
+                                    }
+                                }}
                             >
-                                查看推理成果
+                                {isInvasionJob ? "进入入侵检测工作台" : "查看推理成果"}
                             </Button>
                         </div>
                     ) : null}
@@ -416,8 +460,14 @@ function RuntimeMetrics({ status, jobId }: { status?: JobStatus; jobId?: string 
             ? m.model_input
             : null;
 
-    const tileSize =
-        rawTile && modelInput
+    const isInvasion = m.task_type === "invasion" || currentJob?.taskType === "invasion";
+    const tileSizesArr = Array.isArray(m.tile_sizes) ? (m.tile_sizes as number[]).join(",") : currentJob?.tileSizes;
+
+    const tileSize = isInvasion && tileSizesArr
+        ? modelInput
+            ? `${tileSizesArr} → ${modelInput}`
+            : tileSizesArr
+        : rawTile && modelInput
             ? `${rawTile} → ${modelInput}`
             : rawTile
                 ? `${rawTile}`
@@ -451,6 +501,14 @@ function RuntimeMetrics({ status, jobId }: { status?: JobStatus; jobId?: string 
 
     // 去重后
     const fusedCount = metricText(m.fused_count ?? m.total_trees);
+    const invasionAreaHm2 =
+        typeof m.invasion_total_area_hm2 === "number"
+            ? `${m.invasion_total_area_hm2.toFixed(4)} hm²`
+            : "-";
+    const invasionRatio =
+        typeof m.invasion_ratio_percent === "number"
+            ? `${m.invasion_ratio_percent.toFixed(2)}%`
+            : "-";
 
     // 执行耗时
     const duration = durationText(status?.duration_s ?? m.duration_s);
@@ -463,8 +521,8 @@ function RuntimeMetrics({ status, jobId }: { status?: JobStatus; jobId?: string 
                 <strong className="mono">{pixelSize}</strong>
             </div>
             <div className="task-metric">
-                <Tooltip title="原始大小 → 推理时统一缩放大小" placement="top">
-                    <span>切片尺寸(px)</span>
+                <Tooltip title={isInvasion ? "多尺度切片列表 → 模型输入尺寸" : "原始大小 → 推理时统一缩放大小"} placement="top">
+                    <span>{isInvasion ? "多尺度切片(px)" : "切片尺寸(px)"}</span>
                 </Tooltip>
                 <strong className="mono">{tileSize}</strong>
             </div>
@@ -477,19 +535,42 @@ function RuntimeMetrics({ status, jobId }: { status?: JobStatus; jobId?: string 
                 <strong className="mono">{tilesCount}</strong>
             </div>
 
-            {/* 第二行：单木检测与执行结果 */}
-            <div className="task-metric">
-                <span>原检测株数</span>
-                <strong className="mono">{rawCount}</strong>
-            </div>
-            <div className="task-metric">
-                <span>去重后株数</span>
-                <strong className="mono">{fusedCount}</strong>
-            </div>
-            <div className="task-metric">
-                <span>执行耗时</span>
-                <strong className="mono">{duration}</strong>
-            </div>
+            {/* 第二行：单木检测或入侵斑块执行结果 */}
+            {isInvasion ? (
+                <>
+                    <div className="task-metric">
+                        <span>检出入侵斑块</span>
+                        <strong className="mono">{fusedCount} 处</strong>
+                    </div>
+                    <div className="task-metric">
+                        <span>累计入侵面积</span>
+                        <strong className="mono">{invasionAreaHm2}</strong>
+                    </div>
+                    <div className="task-metric">
+                        <span>样区受害率</span>
+                        <strong className="mono">{invasionRatio}</strong>
+                    </div>
+                    <div className="task-metric">
+                        <span>执行耗时</span>
+                        <strong className="mono">{duration}</strong>
+                    </div>
+                </>
+            ) : (
+                <>
+                    <div className="task-metric">
+                        <span>原检测株数</span>
+                        <strong className="mono">{rawCount}</strong>
+                    </div>
+                    <div className="task-metric">
+                        <span>去重后株数</span>
+                        <strong className="mono">{fusedCount}</strong>
+                    </div>
+                    <div className="task-metric">
+                        <span>执行耗时</span>
+                        <strong className="mono">{duration}</strong>
+                    </div>
+                </>
+            )}
         </div>
     );
 }

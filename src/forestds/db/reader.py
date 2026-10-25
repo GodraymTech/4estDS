@@ -461,6 +461,8 @@ def list_runs(
         select_sql = (
             "SELECT r.*, "
             "(SELECT COUNT(*) FROM tree_observations o WHERE o.run_id=r.run_id) AS observation_count, "
+            "(SELECT COUNT(*) FROM invasion_patches ip WHERE ip.run_id=r.run_id) AS invasion_patch_count, "
+            "(SELECT COALESCE(SUM(ip.area_m2) / 10000.0, 0.0) FROM invasion_patches ip WHERE ip.run_id=r.run_id) AS invasion_area_hm2, "
             "tp.tract_id, tf.footprint_area_hm2, tf.area_hm2, tf.effective_area_hm2 "
             "FROM runs r "
             "LEFT JOIN tract_phases tp ON tp.tract_phase_pk = r.tract_phase_pk "
@@ -549,13 +551,27 @@ def list_tiffs(*, url: str | None = None) -> list[dict]:
             "tf.tiff_id, tf.file_name, tf.path_versions, tf.tiff_type, tf.footprint_geom, tf.footprint_bbox, "
             "tf.center_geom, tf.crs_epsg, tf.crs_wkt, tf.geotransform, "
             "tf.pixel_width, tf.pixel_height, tf.gsd, tf.footprint_area_hm2, tf.area_hm2, tf.effective_area_hm2, tf.band_count, tf.dtype, tf.nodata, "
-            "tf.inference_status, tf.effective_area_hm2 AS tiff_effective_area_hm2, tf.created_at, tf.updated_at, "
-            "tf.active_run_id AS run_id, ar.status AS active_run_status, ar.task_type AS active_run_task_type, "
+            "tf.inference_status, tf.note, tf.tag, tf.effective_area_hm2 AS tiff_effective_area_hm2, tf.created_at, tf.updated_at, "
+            "tf.active_run_id AS run_id, ar.status AS active_run_status, ar.task_type AS active_run_task_type, ar.model_arch AS active_run_model_arch, "
             "COALESCE(ar.ended_at, ar.started_at) AS detected_at, "
             "COALESCE(ra.run_count, 0) AS run_count, COALESCE(ra.queued_count, 0) AS queued_count, "
             "COALESCE(ra.running_count, 0) AS running_count, COALESCE(ra.succeeded_count, 0) AS succeeded_count, "
             "COALESCE(ra.failed_count, 0) AS failed_count, COALESCE(ra.canceled_count, 0) AS canceled_count, "
-            "(SELECT COUNT(*) FROM tree_observations o WHERE o.run_id=tf.active_run_id) AS observation_count "
+            "(SELECT COUNT(*) FROM tree_observations o WHERE o.tiff_id=tf.tiff_id AND o.phase_id=tf.phase_id AND (o.run_id=tf.active_run_id OR NOT EXISTS (SELECT 1 FROM tree_observations o2 WHERE o2.run_id=tf.active_run_id))) AS observation_count, "
+            "(SELECT COUNT(*) FROM invasion_patches ip WHERE (ip.tiff_id=tf.tiff_id AND ip.phase_id=tf.phase_id) OR (ip.tiff_id IS NULL AND ip.tract_phase_pk=tp.tract_phase_pk)) AS invasion_patch_count, "
+            "(SELECT COALESCE(SUM(ip.area_m2) / 10000.0, 0.0) FROM invasion_patches ip WHERE (ip.tiff_id=tf.tiff_id AND ip.phase_id=tf.phase_id) OR (ip.tiff_id IS NULL AND ip.tract_phase_pk=tp.tract_phase_pk)) AS invasion_area_hm2, "
+            "EXISTS (SELECT 1 FROM runs r WHERE r.tiff_id=tf.tiff_id AND r.phase_id=tf.phase_id AND r.status='succeeded' AND r.task_type IN ('infer', 'review') "
+            " AND COALESCE(r.model_arch, '') != 'spartina_seg' "
+            " AND COALESCE(r.params_json, '') NOT LIKE '%\"task_type\":\"invasion\"%' AND COALESCE(r.params_json, '') NOT LIKE '%\"task_type\": \"invasion\"%' "
+            " AND COALESCE(r.params_json, '') NOT LIKE '%\"task_type\":\"tree_species\"%' AND COALESCE(r.params_json, '') NOT LIKE '%\"task_type\": \"tree_species\"%' "
+            " AND COALESCE(r.params_json, '') NOT LIKE '%\"classify_enabled\":true%' AND COALESCE(r.params_json, '') NOT LIKE '%\"classify_enabled\": true%') AS has_tree_only_run, "
+            "(EXISTS (SELECT 1 FROM runs r WHERE r.tiff_id=tf.tiff_id AND r.phase_id=tf.phase_id AND r.status='succeeded' AND r.task_type IN ('infer', 'review') "
+            " AND (COALESCE(r.params_json, '') LIKE '%\"task_type\":\"tree_species\"%' OR COALESCE(r.params_json, '') LIKE '%\"task_type\": \"tree_species\"%' "
+            " OR COALESCE(r.params_json, '') LIKE '%\"classify_enabled\":true%' OR COALESCE(r.params_json, '') LIKE '%\"classify_enabled\": true%')) "
+            " OR EXISTS (SELECT 1 FROM tree_observations o WHERE o.tiff_id=tf.tiff_id AND o.phase_id=tf.phase_id AND o.species IS NOT NULL AND o.species != '' AND o.species != 'TREE')) AS has_species_run, "
+            "(EXISTS (SELECT 1 FROM invasion_patches ip WHERE (ip.tiff_id=tf.tiff_id AND ip.phase_id=tf.phase_id) OR (ip.tiff_id IS NULL AND ip.tract_phase_pk=tp.tract_phase_pk)) "
+            " OR EXISTS (SELECT 1 FROM runs r WHERE r.tiff_id=tf.tiff_id AND r.phase_id=tf.phase_id AND r.status='succeeded' "
+            " AND (r.model_arch='spartina_seg' OR COALESCE(r.params_json, '') LIKE '%\"task_type\":\"invasion\"%' OR COALESCE(r.params_json, '') LIKE '%\"task_type\": \"invasion\"%'))) AS has_invasion_run "
             "FROM tiffs tf "
             "JOIN tract_phases tp ON tp.tract_phase_pk=tf.tract_phase_pk "
             "JOIN tracts tr ON tr.tract_pk=tp.tract_pk "
@@ -590,6 +606,10 @@ def list_tiffs(*, url: str | None = None) -> list[dict]:
             if c and _looks_like_lnglat(c[0], c[1]):
                 center = c
         count = int(item.get("observation_count") or 0)
+        has_tree_only_run = bool(item.pop("has_tree_only_run", 0))
+        has_species_run = bool(item.pop("has_species_run", 0))
+        has_invasion_run = bool(item.pop("has_invasion_run", 0))
+
         status_counts = {
             status_name: int(item.pop(f"{status_name}_count") or 0)
             for status_name in ("queued", "running", "succeeded", "failed", "canceled")
@@ -597,18 +617,31 @@ def list_tiffs(*, url: str | None = None) -> list[dict]:
         item["run_status_counts"] = {key: value for key, value in status_counts.items() if value}
 
         is_import_run = (item.get("active_run_task_type") == "import")
-        if is_import_run:
+        inferred_types: list[str] = []
+        if has_species_run and not is_import_run:
+            inferred_types.append("tree_species")
+        elif (has_tree_only_run or count > 0) and not is_import_run:
+            inferred_types.append("tree_only")
+        if has_invasion_run:
+            inferred_types.append("invasion")
+
+        if is_import_run and not inferred_types:
             status = ""
             item["run_id"] = None
             item["detected_at"] = None
             has_detection = False
         else:
-            status = "已检测" if item.get("active_run_id") else "未检测"
-            if not item.get("active_run_id") and (status_counts["queued"] or status_counts["running"]):
+            if not inferred_types and item.get("active_run_id"):
+                inferred_types.append("tree_only")
+            status = "已检测" if (inferred_types or item.get("active_run_id")) else "未检测"
+            if not inferred_types and not item.get("active_run_id") and (status_counts["queued"] or status_counts["running"]):
                 status = "检测中"
-            elif not item.get("active_run_id") and status_counts["failed"]:
+            elif not inferred_types and not item.get("active_run_id") and status_counts["failed"]:
                 status = "检测失败"
             has_detection = status == "已检测"
+
+        raw_tags = _loads(item.get("tag"), [])
+        parsed_tags = [str(t).strip() for t in raw_tags if str(t).strip()] if isinstance(raw_tags, list) else []
 
         eff_hm2 = item.get("effective_area_hm2") or item.get("area_hm2") or item.get("footprint_area_hm2")
         item.update(
@@ -620,6 +653,9 @@ def list_tiffs(*, url: str | None = None) -> list[dict]:
                 "geo_area": float(eff_hm2) * 10000.0 if eff_hm2 is not None else None,
                 "status": status,
                 "has_detection": has_detection,
+                "inferred_types": inferred_types,
+                "note": str(item.get("note") or ""),
+                "tag": parsed_tags,
             }
         )
         for geom_key in ("footprint_geom", "boundary_geom", "effective_geom"):
@@ -889,3 +925,308 @@ def query_tree_observations_paginated(
         }
     finally:
         conn.close()
+
+
+def _wkt_to_geojson_dict(wkt_text: str | None) -> dict | None:
+    if not wkt_text or not isinstance(wkt_text, str):
+        return None
+    if wkt_text.startswith("{"):
+        return _loads(wkt_text, None)
+    try:
+        from shapely.geometry import mapping
+        from shapely.wkt import loads as load_wkt
+
+        geom = load_wkt(wkt_text)
+        if geom.is_empty:
+            return None
+        return mapping(geom)
+    except Exception:
+        return None
+
+
+def list_invasion_tracts(
+    *,
+    url: str | None = None,
+    include_all_tracts: bool = False,
+) -> list[dict]:
+    """查询所有外来入侵种监测地块及时相列表（含面积、斑块数、风险分级统计）。"""
+    conn = _connect(url)
+    try:
+        where_clause = ""
+        if not include_all_tracts:
+            where_clause = (
+                "WHERE EXISTS (SELECT 1 FROM tiffs tf WHERE tf.tract_phase_pk = tp.tract_phase_pk AND tf.tag LIKE '%入侵种%') "
+                "OR EXISTS (SELECT 1 FROM invasion_patches ip WHERE ip.tract_phase_pk = tp.tract_phase_pk) "
+                "OR EXISTS (SELECT 1 FROM runs r WHERE r.tract_phase_pk = tp.tract_phase_pk AND r.model_arch = 'spartina_seg') "
+                "OR tr.tract_id LIKE '%入侵种%' "
+            )
+        rows = conn.execute(
+            _phase_tract_query(f"{where_clause} ORDER BY tp.phase_id DESC, tr.tract_id")
+        ).fetchall()
+
+        out: list[dict] = []
+        for row in rows:
+            item = _tract_row(dict(row))
+            tp_pk = item["tract_phase_pk"]
+
+            # 获取该地块时相下的所有 TIFF 列表（含 note/tag 与单图斑块统计）
+            tiff_rows = conn.execute(
+                "SELECT tf.tiff_id, tf.phase_id, tf.file_name, tf.path_versions, tf.active_run_id, "
+                "tf.footprint_geom, tf.center_geom, tf.effective_area_hm2, tf.area_hm2, tf.footprint_area_hm2, "
+                "tf.gsd, tf.pixel_width, tf.pixel_height, tf.note, tf.tag, "
+                "(SELECT COUNT(*) FROM invasion_patches ip WHERE ip.tiff_id=tf.tiff_id AND ip.phase_id=tf.phase_id) AS patch_count, "
+                "(SELECT COALESCE(SUM(ip.area_m2) / 10000.0, 0.0) FROM invasion_patches ip WHERE ip.tiff_id=tf.tiff_id AND ip.phase_id=tf.phase_id) AS invasion_area_hm2 "
+                "FROM tiffs tf WHERE tf.tract_phase_pk=? ORDER BY tf.created_at DESC",
+                (tp_pk,),
+            ).fetchall()
+            tiffs_list = []
+            for tf in tiff_rows:
+                tf_d = dict(tf)
+                tf_d["source_path"] = _latest_path(tf_d.get("path_versions"))
+                tf_d["footprint_geom"] = _wkt_to_geojson_dict(tf_d.get("footprint_geom"))
+                raw_tags = _loads(tf_d.get("tag"), [])
+                tf_d["tag"] = [str(t).strip() for t in raw_tags if str(t).strip()] if isinstance(raw_tags, list) else []
+                tf_d["note"] = str(tf_d.get("note") or "")
+                tiffs_list.append(tf_d)
+
+            patch_filter_sql = "WHERE tract_phase_pk=?"
+            patch_params: list[object] = [tp_pk]
+
+            agg = conn.execute(
+                f"SELECT COUNT(*) AS patch_count, "
+                f"COALESCE(SUM(area_m2), 0.0) AS total_area_m2, "
+                f"COALESCE(SUM(area_m2) / 10000.0, 0.0) AS total_area_hm2, "
+                f"COALESCE(MAX(area_m2), 0.0) AS max_patch_area_m2, "
+                f"COALESCE(AVG(shape_index), 1.0) AS mean_shape_index, "
+                f"COALESCE(AVG(confidence), 0.0) AS mean_confidence, "
+                f"SUM(CASE WHEN area_m2 >= 1000.0 THEN 1 ELSE 0 END) AS high_risk_count, "
+                f"SUM(CASE WHEN area_m2 >= 100.0 AND area_m2 < 1000.0 THEN 1 ELSE 0 END) AS medium_risk_count, "
+                f"SUM(CASE WHEN area_m2 < 100.0 THEN 1 ELSE 0 END) AS low_risk_count "
+                f"FROM invasion_patches {patch_filter_sql}",
+                patch_params,
+            ).fetchone()
+
+            species_rows = conn.execute(
+                f"SELECT DISTINCT species FROM invasion_patches {patch_filter_sql} ORDER BY species",
+                patch_params,
+            ).fetchall()
+            species_list = [r["species"] for r in species_rows if r["species"]]
+
+            patch_count = int(agg["patch_count"] or 0) if agg else 0
+            total_area_m2 = round(float(agg["total_area_m2"] or 0.0), 2) if agg else 0.0
+            total_area_hm2 = round(float(agg["total_area_hm2"] or 0.0), 6) if agg else 0.0
+            max_patch_area_m2 = round(float(agg["max_patch_area_m2"] or 0.0), 2) if agg else 0.0
+            mean_shape_index = round(float(agg["mean_shape_index"] or 1.0), 3) if agg else 1.0
+            mean_confidence = round(float(agg["mean_confidence"] or 0.0), 4) if agg else 0.0
+
+            eff_hm2 = (
+                item.get("effective_area_hm2")
+                or item.get("tract_phase_area_hm2")
+                or item.get("area_hm2")
+                or item.get("footprint_area_hm2")
+                or 0.0
+            )
+            eff_hm2_val = float(eff_hm2 or 0.0)
+            infestation_ratio = (
+                round((total_area_hm2 / eff_hm2_val) * 100.0, 4)
+                if eff_hm2_val > 1e-9
+                else 0.0
+            )
+
+            item.update(
+                {
+                    "boundary_geom": _wkt_to_geojson_dict(item.get("boundary_geom")),
+                    "effective_geom": _wkt_to_geojson_dict(item.get("effective_geom")),
+                    "footprint_geom": _wkt_to_geojson_dict(item.get("footprint_geom")),
+                    "tiffs": tiffs_list,
+                    "patch_count": patch_count,
+                    "total_area_m2": total_area_m2,
+                    "total_area_hm2": total_area_hm2,
+                    "max_patch_area_m2": max_patch_area_m2,
+                    "mean_shape_index": mean_shape_index,
+                    "mean_confidence": mean_confidence,
+                    "effective_area_hm2": round(eff_hm2_val, 4) if eff_hm2_val > 0 else None,
+                    "infestation_ratio_percent": infestation_ratio,
+                    "high_risk_count": int(agg["high_risk_count"] or 0) if agg else 0,
+                    "medium_risk_count": int(agg["medium_risk_count"] or 0) if agg else 0,
+                    "low_risk_count": int(agg["low_risk_count"] or 0) if agg else 0,
+                    "pending_count": patch_count,
+                    "treating_count": 0,
+                    "cleared_count": 0,
+                    "species_list": species_list or ["互花米草 (Spartina alterniflora)"],
+                }
+            )
+            out.append(item)
+        return out
+    finally:
+        conn.close()
+
+
+def fetch_invasion_patches(
+    *,
+    tract_phase_pk: str | None = None,
+    tract_id: str | None = None,
+    phase_id: str | None = None,
+    run_id: str | None = None,
+    tiff_id: str | None = None,
+    url: str | None = None,
+) -> dict:
+    """拉取指定地块/时相/Run/TIFF 下的入侵种斑块 GeoJSON FeatureCollection 与统计摘要。"""
+    from shapely.geometry import shape
+    from ..invasion.segmenter import classify_patch_risk
+
+    conn = _connect(url)
+    try:
+        resolved_tp_pk = tract_phase_pk
+        if not resolved_tp_pk and tract_id:
+            if phase_id:
+                tp_row = conn.execute(
+                    "SELECT tract_phase_pk FROM tract_phases WHERE (tract_id=? OR tract_pk=?) AND phase_id=? LIMIT 1",
+                    (tract_id, tract_id, phase_id),
+                ).fetchone()
+            else:
+                tp_row = conn.execute(
+                    "SELECT tract_phase_pk FROM tract_phases WHERE (tract_id=? OR tract_pk=?) ORDER BY phase_id DESC LIMIT 1",
+                    (tract_id, tract_id),
+                ).fetchone()
+            if tp_row:
+                resolved_tp_pk = tp_row["tract_phase_pk"]
+
+        clauses: list[str] = []
+        params: list[object] = []
+        if run_id:
+            clauses.append("ip.run_id=?")
+            params.append(run_id)
+        if resolved_tp_pk:
+            clauses.append("ip.tract_phase_pk=?")
+            params.append(resolved_tp_pk)
+        if tiff_id:
+            clauses.append("ip.tiff_id=?")
+            params.append(tiff_id)
+        if phase_id and not resolved_tp_pk:
+            clauses.append("ip.phase_id=?")
+            params.append(phase_id)
+
+        where_sql = " AND ".join(clauses) if clauses else "1=1"
+        rows = conn.execute(
+            f"SELECT ip.*, tp.tract_id, tp.tract_pk, tr.effective_area_hm2 AS tract_effective_area_hm2, "
+            f"tp.area_hm2 AS phase_area_hm2 "
+            f"FROM invasion_patches ip "
+            f"LEFT JOIN tract_phases tp ON tp.tract_phase_pk = ip.tract_phase_pk "
+            f"LEFT JOIN tracts tr ON tr.tract_pk = tp.tract_pk "
+            f"WHERE {where_sql} "
+            f"ORDER BY ip.area_m2 DESC, ip.patch_uid ASC",
+            params,
+        ).fetchall()
+
+        features: list[dict] = []
+        total_area_m2 = 0.0
+        total_area_hm2 = 0.0
+        max_patch_area_m2 = 0.0
+        shape_sum = 0.0
+        high_cnt = med_cnt = low_cnt = 0
+        high_area = med_area = low_area = 0.0
+
+        for idx, r in enumerate(rows, start=1):
+            d = dict(r)
+            geom = _loads(d.get("polygon_geom"), None)
+            if not geom:
+                continue
+            area_m2 = float(d.get("area_m2") or 0.0)
+            area_hm2 = round(area_m2 / 10000.0, 6)
+            perim_m = float(d.get("perimeter_m") or 0.0)
+            shape_idx = float(d.get("shape_index") or 1.0)
+            risk_lvl = classify_patch_risk(area_m2)
+
+            center_lng = 0.0
+            center_lat = 0.0
+            try:
+                cent = shape(geom).centroid
+                center_lng = round(float(cent.x), 6)
+                center_lat = round(float(cent.y), 6)
+            except Exception:
+                pass
+
+            total_area_m2 += area_m2
+            total_area_hm2 += area_hm2
+            max_patch_area_m2 = max(max_patch_area_m2, area_m2)
+            shape_sum += shape_idx
+
+            if risk_lvl == "high":
+                high_cnt += 1
+                high_area += area_m2
+            elif risk_lvl == "medium":
+                med_cnt += 1
+                med_area += area_m2
+            else:
+                low_cnt += 1
+                low_area += area_m2
+
+            props = {
+                "patch_uid": d["patch_uid"],
+                "patch_id": f"SP_{idx:04d}",
+                "run_id": d.get("run_id"),
+                "tract_phase_pk": d["tract_phase_pk"],
+                "tract_id": d.get("tract_id"),
+                "tiff_id": d.get("tiff_id"),
+                "phase_id": d.get("phase_id"),
+                "species": d["species"],
+                "confidence": round(float(d.get("confidence") or 1.0), 4),
+                "area_m2": round(area_m2, 2),
+                "area_hm2": area_hm2,
+                "perimeter_m": round(perim_m, 2),
+                "shape_index": round(shape_idx, 3),
+                "risk_level": risk_lvl,
+                "center_lng": center_lng,
+                "center_lat": center_lat,
+                "created_at": d.get("created_at"),
+            }
+            features.append(
+                {
+                    "type": "Feature",
+                    "id": d["patch_uid"],
+                    "geometry": geom,
+                    "properties": props,
+                }
+            )
+
+        eff_hm2 = 0.0
+        if resolved_tp_pk:
+            tp_meta = conn.execute(
+                "SELECT tr.effective_area_hm2, tp.area_hm2 FROM tract_phases tp "
+                "JOIN tracts tr ON tr.tract_pk = tp.tract_pk WHERE tp.tract_phase_pk=?",
+                (resolved_tp_pk,),
+            ).fetchone()
+            if tp_meta:
+                eff_hm2 = float(tp_meta["effective_area_hm2"] or tp_meta["area_hm2"] or 0.0)
+
+        patch_count = len(features)
+        mean_shape = round(shape_sum / patch_count, 3) if patch_count > 0 else 1.0
+        ratio_pct = round((total_area_hm2 / eff_hm2) * 100.0, 4) if eff_hm2 > 1e-9 else 0.0
+
+        return {
+            "type": "FeatureCollection",
+            "tract_phase_pk": resolved_tp_pk,
+            "features": features,
+            "summary": {
+                "patch_count": patch_count,
+                "total_area_m2": round(total_area_m2, 2),
+                "total_area_hm2": round(total_area_hm2, 6),
+                "max_patch_area_m2": round(max_patch_area_m2, 2),
+                "mean_shape_index": mean_shape,
+                "effective_area_hm2": round(eff_hm2, 4),
+                "infestation_ratio_percent": ratio_pct,
+                "high_risk_count": high_cnt,
+                "high_risk_area_m2": round(high_area, 2),
+                "medium_risk_count": med_cnt,
+                "medium_risk_area_m2": round(med_area, 2),
+                "low_risk_count": low_cnt,
+                "low_risk_area_m2": round(low_area, 2),
+                "pending_count": patch_count,
+                "treating_count": 0,
+                "cleared_count": 0,
+            },
+        }
+    finally:
+        conn.close()
+

@@ -172,6 +172,8 @@ def list_jobs(
             geo_area=row.get("geo_area"),
             area_unit=row.get("area_unit"),
             observation_count=int(row.get("observation_count") or 0),
+            invasion_patch_count=int(row.get("invasion_patch_count") or 0),
+            invasion_area_hm2=float(row.get("invasion_area_hm2") or 0.0),
             error=row.get("error"),
             metrics=_metrics_from_run(row),
         )
@@ -265,6 +267,18 @@ def submit_batch(
     requests: list[InferenceRequest] = []
     for index, item in enumerate(body.items, 1):
         label = f"第 {index} 张影像"
+        if (item.task_type or "").lower() == "invasion":
+            try:
+                from ...invasion.segmenter import resolve_tile_sizes
+
+                resolve_tile_sizes(
+                    tile_levels=item.tile_levels,
+                    tile_sizes=item.tile_sizes,
+                    tile_size=item.tile_size,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"{label}：{exc}") from exc
+
         requests.append(
             InferenceRequest(
                 image_path=_resolve_item_image(item, label, storage),
@@ -273,7 +287,13 @@ def submit_batch(
                 phase_id=item.phase_id,
                 tract_id=item.tract_id,
                 tile_size=item.tile_size,
+                tile_levels=item.tile_levels,
+                tile_sizes=item.tile_sizes,
                 overlap_rate=item.overlap_rate,
+                min_area_m2=item.min_area_m2,
+                invasion_species=item.invasion_species,
+                conf_threshold=item.conf_threshold,
+                model_input_size=item.model_input_size,
                 dsm=_resolve_aux_path(item.dsm, f"{label} DSM"),
                 dem=_resolve_aux_path(item.dem, f"{label} DEM"),
                 las=_resolve_aux_path(item.las, f"{label} LAS"),

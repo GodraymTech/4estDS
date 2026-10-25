@@ -29,11 +29,17 @@ class BatchInferItem(BaseModel):
     image_key: Optional[str] = Field(None, description="已上传影像的存储 key")
     input_path: Optional[str] = Field(None, description="本地影像文件路径")
     arch: Optional[str] = None
-    task_type: Optional[str] = Field("fast", description="任务类型: fast (红树速检) | fine (树种精检)")
+    task_type: Optional[str] = Field("fast", description="任务类型: fast (红树速检) | fine (树种精检) | invasion (入侵检测)")
     phase_id: Optional[str] = Field(None, description="地块时相 YYYYMMDD")
     tract_id: Optional[str] = None
     tile_size: Optional[int] = Field(None, ge=1)
+    tile_levels: Optional[int] = Field(None, ge=1, le=4, description="多尺度分割层数 1~4 (默认 3)")
+    tile_sizes: Optional[str] = Field(None, description="自定义切片尺度列表 (逗号分隔，如 2048,4096,8192)")
     overlap_rate: Optional[float] = Field(None, ge=0.0, le=0.5)
+    min_area_m2: Optional[float] = Field(None, ge=0.0, description="最小有效图斑面积 (m²)")
+    invasion_species: Optional[str] = Field(None, description="入侵种物种标识")
+    conf_threshold: Optional[float] = Field(None, ge=0.0, le=1.0, description="置信度阈值")
+    model_input_size: Optional[int] = Field(None, ge=64, description="模型输入尺寸 (像素)")
     dsm: Optional[str] = None
     dem: Optional[str] = None
     las: Optional[str] = None
@@ -112,6 +118,8 @@ class JobHistoryItem(BaseModel):
     geo_area: Optional[float] = None
     area_unit: Optional[str] = None
     observation_count: int = 0
+    invasion_patch_count: int = 0
+    invasion_area_hm2: float = 0.0
     error: Optional[str] = None
     metrics: dict[str, Any] = Field(default_factory=dict)
 
@@ -494,6 +502,8 @@ class AssetTiffCreate(BaseModel):
     phase_id: Optional[str] = None
     image_name: Optional[str] = None
     vector_path: Optional[str] = Field(None, description="可选初始场外矢量文件路径")
+    note: Optional[str] = None
+    tag: Optional[list[str]] = None
 
 
 class AssetPatch(BaseModel):
@@ -505,6 +515,9 @@ class AssetPatch(BaseModel):
     image_name: Optional[str] = None
     new_path: Optional[str] = None
     tiff_type: Optional[Literal["normal", "tiled", "ext_ovr", "COG", "invalid"]] = None
+    inference_status: Optional[str] = None
+    note: Optional[str] = None
+    tag: Optional[list[str]] = None
 
 
 class AssetDeletePreview(BaseModel):
@@ -541,6 +554,12 @@ class AssetRow(BaseModel):
     tract_area_hm2: Optional[float] = None
     tract_phase_area_hm2: Optional[float] = None
     observation_count: int = 0
+    invasion_patch_count: int = 0
+    invasion_area_hm2: float = 0.0
+    inferred_types: list[str] = Field(default_factory=list)
+    note: str = ""
+    tag: list[str] = Field(default_factory=list)
+    active_run_model_arch: Optional[str] = None
     detected_at: Optional[str] = None
     pixel_width: Optional[int] = None
     pixel_height: Optional[int] = None
@@ -794,5 +813,33 @@ class AssetTaskStateOut(BaseModel):
     error: Optional[str] = None
     created_at: float
     updated_at: float
+
+
+class InvasionPatchStatusUpdate(BaseModel):
+    management_status: Optional[Literal["pending", "treating", "cleared"]] = None
+    species: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class InvasionPatchesSaveRequest(BaseModel):
+    tract_phase_pk: str
+    run_id: Optional[str] = None
+    tiff_id: Optional[str] = None
+    default_species: str = "互花米草 (Spartina alterniflora)"
+    mode: Literal["replace", "append"] = "replace"
+    geojson: dict[str, Any]
+
+
+class InvasionIngestRequest(BaseModel):
+    tract_id: str
+    phase_id: str
+    tiff_id: Optional[str] = None
+    city: Optional[str] = None
+    county: Optional[str] = None
+    town: Optional[str] = None
+    species: str = "互花米草 (Spartina alterniflora)"
+    mode: Literal["replace", "append"] = "append"
+    geojson: dict[str, Any]
+
 
 

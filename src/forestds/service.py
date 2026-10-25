@@ -40,7 +40,8 @@ def run_inference_job(
         paths.ensure_home()
         settings = load_settings()
 
-    arch_val = request.arch or settings.get("detect.arch", "ultralytics")
+    is_invasion = (request.task_type or "").lower() == "invasion"
+    arch_val = request.arch or ("spartina_seg" if is_invasion else settings.get("detect.arch", "ultralytics"))
     rid = run_id or new_run_id()
     paths.set_run_context(rid, "infer")
     db_url = settings.get("url", None)
@@ -70,7 +71,7 @@ def run_inference_job(
         url=db_url,
     )
 
-    detector = detector_factory(arch_val) if detector_factory else None
+    detector = None if is_invasion else (detector_factory(arch_val) if detector_factory else None)
     t0 = time.time()
 
     try:
@@ -84,7 +85,13 @@ def run_inference_job(
             phase_id=request.phase_id,
             tract_id=request.tract_id,
             tile_size=request.tile_size,
+            tile_levels=request.tile_levels,
+            tile_sizes=request.tile_sizes,
             overlap_rate=request.overlap_rate,
+            min_area_m2=request.min_area_m2,
+            invasion_species=request.invasion_species,
+            conf_threshold=request.conf_threshold,
+            model_input_size=request.model_input_size,
             chm=request.chm,
             dsm=request.dsm,
             dem=request.dem,

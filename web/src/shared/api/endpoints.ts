@@ -65,6 +65,9 @@ import type {
   ServerFileBrowseOut,
   TreeObservationListParams,
   TreeObservationListResponse,
+  InvasionTractItem,
+  InvasionPatchCollectionResponse,
+  InvasionManagementStatus,
 } from "./types";
 
 // 端点定义集中一处(DRY)。承接 v1.0 api.ts 的契约, 重构为 FSD shared 层。
@@ -497,4 +500,82 @@ export const endpoints = {
     apiPostForm("/database/import/upload", formData),
   importDatabaseServerPath: (data: DatabaseImportServerRequest): Promise<{ status: string; name: string; is_active: boolean; message: string }> =>
     apiPostJson("/database/import/server-path", data),
+
+  // 外来入侵种检测工作台 API
+  listInvasionTracts: (includeAll = false): Promise<InvasionTractItem[]> =>
+    apiGet(`/invasion/tracts${includeAll ? "?include_all=true" : ""}`),
+
+  getInvasionPatches: (params: {
+    tractPhasePk?: string;
+    tractId?: string;
+    phaseId?: string;
+    runId?: string;
+    tiffId?: string;
+  }): Promise<InvasionPatchCollectionResponse> => {
+    const sp = new URLSearchParams();
+    if (params.tractPhasePk) sp.set("tract_phase_pk", params.tractPhasePk);
+    if (params.tractId) sp.set("tract_id", params.tractId);
+    if (params.phaseId) sp.set("phase_id", params.phaseId);
+    if (params.runId) sp.set("run_id", params.runId);
+    if (params.tiffId) sp.set("tiff_id", params.tiffId);
+    const qs = sp.toString();
+    return apiGet(`/invasion/patches${qs ? `?${qs}` : ""}`);
+  },
+
+  updateInvasionPatchStatus: (
+    patchUid: string,
+    body: { management_status?: InvasionManagementStatus; species?: string; notes?: string },
+  ): Promise<Record<string, any>> =>
+    apiPatchJson(`/invasion/patches/${encodeURIComponent(patchUid)}`, body),
+
+  saveInvasionPatches: (body: {
+    tract_phase_pk: string;
+    run_id?: string | null;
+    tiff_id?: string | null;
+    default_species?: string;
+    mode?: "replace" | "append";
+    geojson: any;
+  }): Promise<{
+    tract_phase_pk: string;
+    run_id: string;
+    saved_count: number;
+    total_area_hm2: number;
+    collection: InvasionPatchCollectionResponse;
+  }> => apiPostJson("/invasion/patches/save", body),
+
+  ingestInvasionLayer: (body: {
+    tract_id: string;
+    phase_id: string;
+    tiff_id?: string | null;
+    city?: string | null;
+    county?: string | null;
+    town?: string | null;
+    species?: string;
+    mode?: "replace" | "append";
+    geojson: any;
+  }): Promise<{
+    tract_id: string;
+    phase_id: string;
+    tract_phase_pk: string;
+    run_id: string;
+    saved_count: number;
+    total_area_hm2: number;
+    collection: InvasionPatchCollectionResponse;
+  }> => apiPostJson("/invasion/ingest", body),
+
+  exportInvasionUrl: (params: {
+    tractPhasePk?: string;
+    tractId?: string;
+    phaseId?: string;
+    runId?: string;
+    fmt?: "geojson" | "shp" | "csv";
+  }): string => {
+    const sp = new URLSearchParams();
+    if (params.tractPhasePk) sp.set("tract_phase_pk", params.tractPhasePk);
+    if (params.tractId) sp.set("tract_id", params.tractId);
+    if (params.phaseId) sp.set("phase_id", params.phaseId);
+    if (params.runId) sp.set("run_id", params.runId);
+    if (params.fmt) sp.set("fmt", params.fmt);
+    return apiUrl(`/invasion/export?${sp.toString()}`);
+  },
 } as const;

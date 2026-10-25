@@ -121,6 +121,18 @@ classify:
         TREE: "红树"
         GG: "枯木"
 
+# 入侵种检测配置（互花米草等多尺度实例分割）
+invasion:
+    weights: ".4estDS/models/m08-spartina-yolo26l-seg.pt" # 互花米草 YOLO-Seg 实例分割权重
+    species: "互花米草 (Spartina alterniflora)" # 默认识别物种标识
+    tile_levels: 3 # 多尺度分割层数 (1~4，默认 3 层: 2048, 4096, 8192；与 tile_sizes / tile_size 互斥)
+    tile_sizes: null # 自定义切片边长列表 (如 "2048,4096,8192"，与 tile_levels / tile_size 互斥)
+    tile_size: null # 单尺度切片边长 (与 tile_levels / tile_sizes 互斥)
+    model_input_size: 1024 # 分割模型输入边长 (像素)
+    overlap_rate: 0.15 # 滑动窗口重叠率 (0.0~0.5)
+    min_patch_area_m2: 10.0 # 最小有效图斑面积过滤阈值 (m²)
+    conf_threshold: 0.30 # 掩膜分割置信度阈值
+
 postprocess:
     draw_box: true # 🔴 是否在原图(或原图中心5000*5000的子图）上绘制检测框, 并保存
     trunc_penalty: 0.5 # 局部碰边（被切断）框的置信度折扣系数

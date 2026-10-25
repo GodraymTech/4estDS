@@ -21,6 +21,257 @@ if TYPE_CHECKING:
 VALID_EXPORT_FORMATS: tuple[str, ...] = ("geojson", "shp", "gpkg", "csv")
 
 
+def _run_invasion_infer_pipeline(
+    image_path: str,
+    *,
+    run_id: str,
+    settings,
+    arch: str | None = None,
+    phase_id: str | None = None,
+    tract_id: str | None = None,
+    tile_size: int | None = None,
+    tile_levels: int | None = None,
+    tile_sizes: str | None = None,
+    overlap_rate: float | None = None,
+    min_area_m2: float | None = None,
+    invasion_species: str | None = None,
+    conf_threshold: float | None = None,
+    model_input_size: int | None = None,
+    export_fmt: str | None = None,
+    tiff_id: str | None = None,
+) -> dict:
+    """外来入侵物种（互花米草等）多尺度实例分割推理流水线。"""
+    from ..cancellation import check_cancelled
+    from ..db import reader, writer
+    from ..geo import compute_tract_geometry
+    from ..invasion.segmenter import (
+        DEFAULT_INVASION_SPECIES,
+        DEFAULT_TILE_LEVELS,
+        SpartinaSegmenter,
+        read_raster_metadata,
+        resolve_tile_sizes,
+    )
+    from ..utils.input_inspect import extract_image_phase_id
+
+    t0 = time.time()
+    check_cancelled(run_id)
+    db_url = settings.get("url", None)
+
+    resolved_export_fmt = export_fmt or settings.get("export.default_format") or "geojson"
+    resolved_export_fmt = str(resolved_export_fmt).lower().strip()
+    if resolved_export_fmt not in VALID_EXPORT_FORMATS:
+        resolved_export_fmt = "geojson"
+
+    default_phase_id, _ = extract_image_phase_id(image_path)
+    final_phase_id = phase_id or default_phase_id or "00000000"
+    final_tract_id = writer.normalize_invasion_tract_id(tract_id, image_path)
+
+    meta = read_raster_metadata(image_path)
+    geo = compute_tract_geometry(
+        image_path,
+        meta.width,
+        meta.height,
+        transform=meta.transform,
+        crs=meta.crs,
+    ) or {}
+
+    registered_tract_id = writer.ensure_tract(
+        phase_id=final_phase_id,
+        tract_id=final_tract_id,
+        url=db_url,
+        pixel_w=geo.get("pixel_w") or meta.width,
+        pixel_h=geo.get("pixel_h") or meta.height,
+        gsd=geo.get("gsd") or meta.gsd_x_m,
+        geo_area=geo.get("geo_area") or (meta.coverage_area_hm2 * 10000.0),
+        area_unit=geo.get("area_unit"),
+        crs_epsg=geo.get("crs_epsg"),
+        crs_wkt=geo.get("crs_wkt"),
+        image_path=image_path,
+        tiff_id=tiff_id,
+    )
+
+    # 解析互斥的多尺度参数：若调用方未显式传入任一尺度参数，则读取配置或默认 3 层 (2048, 4096, 8192)
+    eff_tile_levels = tile_levels
+    eff_tile_sizes = tile_sizes
+    eff_tile_size = tile_size
+    if eff_tile_levels is None and not eff_tile_sizes and eff_tile_size is None:
+        cfg_sizes = settings.get("invasion.tile_sizes", None)
+        cfg_size = settings.get("invasion.tile_size", None)
+        cfg_levels = settings.get("invasion.tile_levels", DEFAULT_TILE_LEVELS)
+        if cfg_sizes:
+            eff_tile_sizes = cfg_sizes
+        elif cfg_size:
+            eff_tile_size = int(cfg_size)
+        else:
+            eff_tile_levels = int(cfg_levels or DEFAULT_TILE_LEVELS)
+
+    resolved_sizes = resolve_tile_sizes(
+        tile_levels=eff_tile_levels,
+        tile_sizes=eff_tile_sizes,
+        tile_size=eff_tile_size,
+    )
+    eff_overlap = (
+        float(overlap_rate)
+        if overlap_rate is not None
+        else float(settings.get("invasion.overlap_rate", 0.15))
+    )
+    eff_min_area = (
+        float(min_area_m2)
+        if min_area_m2 is not None
+        else float(settings.get("invasion.min_patch_area_m2", 10.0))
+    )
+    eff_conf = (
+        float(conf_threshold)
+        if conf_threshold is not None
+        else float(settings.get("invasion.conf_threshold", 0.30))
+    )
+    eff_model_input = (
+        int(model_input_size)
+        if model_input_size is not None
+        else int(settings.get("invasion.model_input_size", 1024))
+    )
+    eff_species = (
+        invasion_species
+        or settings.get("invasion.species")
+        or DEFAULT_INVASION_SPECIES
+    )
+    weights_cfg = settings.get("invasion.weights", ".4estDS/models/m08-spartina-yolo26l-seg.pt")
+    use_mock = (arch or "").lower() == "mock"
+
+    if run_id:
+        try:
+            writer.update_run_metrics(
+                run_id,
+                {
+                    "task_type": "invasion",
+                    "species": eff_species,
+                    "image_width": meta.width,
+                    "image_height": meta.height,
+                    "tile_size": resolved_sizes[0],
+                    "tile_sizes": list(resolved_sizes),
+                    "tile_levels": len(resolved_sizes),
+                    "model_input": eff_model_input,
+                    "overlap_rate": eff_overlap,
+                    "min_area_m2": eff_min_area,
+                    "tract_id": registered_tract_id,
+                    "phase_id": final_phase_id,
+                },
+                url=db_url,
+            )
+        except Exception:
+            pass
+
+    # 读取地块有效边界（若存在自定义有效区域则用于裁剪）
+    effective_wgs84_geom = None
+    try:
+        tract_info = reader.get_tract(registered_tract_id, url=db_url)
+        raw_eff = (tract_info or {}).get("effective_geom") or (tract_info or {}).get("boundary_geom")
+        if raw_eff and isinstance(raw_eff, str):
+            from shapely.wkt import loads as load_wkt
+
+            effective_wgs84_geom = load_wkt(raw_eff)
+    except Exception:
+        effective_wgs84_geom = None
+
+    segmenter = SpartinaSegmenter(
+        weights_path=weights_cfg,
+        tile_levels=eff_tile_levels,
+        tile_sizes=eff_tile_sizes,
+        tile_size=eff_tile_size,
+        overlap_rate=eff_overlap,
+        min_patch_area_m2=eff_min_area,
+        conf_threshold=eff_conf,
+        device=settings.get("invasion.device", settings.get("detect.device", None)),
+        model_input_size=eff_model_input,
+        species=eff_species,
+        use_mock=use_mock,
+    )
+
+    out_dir = paths.outputs_infer_dir() / "invasion" / f"{registered_tract_id}_{final_phase_id}_{run_id}"
+
+    def _on_progress(done_win: int, total_win: int, stage_msg: str) -> None:
+        if not run_id:
+            return
+        try:
+            writer.update_run_metrics(
+                run_id,
+                {
+                    "tiles_total": total_win,
+                    "tiles_processed": done_win,
+                    "stage_detail": stage_msg,
+                },
+                url=db_url,
+            )
+        except Exception:
+            pass
+
+    patches = segmenter.segment_image(
+        image_path,
+        out_dir,
+        export_format=resolved_export_fmt,
+        effective_wgs84_geom=effective_wgs84_geom,
+        run_id=run_id,
+        progress_cb=_on_progress,
+    )
+
+    written = writer.write_invasion_patches(
+        registered_tract_id,
+        run_id,
+        patches,
+        url=db_url,
+        slice_size=resolved_sizes[0],
+        image_path=image_path,
+        phase_id=final_phase_id,
+        tiff_id=tiff_id,
+    )
+
+    artifacts = segmenter.last_artifacts
+    total_area_hm2 = round(sum(p.area_hm2 for p in patches), 6)
+    valid_area_hm2 = artifacts.valid_area_hm2 if artifacts else round(meta.coverage_area_hm2, 6)
+    invasion_ratio = artifacts.invasion_ratio_percent if artifacts else 0.0
+    total_windows = sum(item.get("window_count", 0) for item in (artifacts.planned_levels if artifacts else []))
+    export_path = artifacts.final_vector_path if artifacts else None
+
+    dur = time.time() - t0
+    metrics = {
+        "task_type": "invasion",
+        "species": eff_species,
+        "image_width": meta.width,
+        "image_height": meta.height,
+        "tile_size": resolved_sizes[0],
+        "tile_sizes": list(resolved_sizes),
+        "tile_levels": len(resolved_sizes),
+        "model_input": eff_model_input,
+        "overlap_rate": eff_overlap,
+        "min_area_m2": eff_min_area,
+        "tiles_total": total_windows,
+        "tiles_processed": total_windows,
+        "tiles_skipped_empty": 0,
+        "raw_count": len(patches),
+        "fused_count": written,
+        "observations_written": written,
+        "invasion_patch_count": written,
+        "invasion_total_area_hm2": total_area_hm2,
+        "invasion_valid_area_hm2": valid_area_hm2,
+        "invasion_ratio_percent": invasion_ratio,
+        "tract_id": registered_tract_id,
+        "phase_id": final_phase_id,
+        "export_fmt": resolved_export_fmt,
+        "export_path": export_path,
+    }
+    writer.finish_run_log(run_id, "succeeded", url=db_url, metrics=metrics, duration_s=dur)
+
+    return {
+        **metrics,
+        "tract_id": registered_tract_id,
+        "run_id": run_id,
+        "duration_s": dur,
+        "report_path": artifacts.manifest_path if artifacts else None,
+        "export_path": export_path,
+        "vis_path": None,
+    }
+
+
 def run_infer_pipeline(
     image_path: str,
     *,
@@ -31,7 +282,13 @@ def run_infer_pipeline(
     phase_id: str | None = None,
     tract_id: str | None = None,
     tile_size: int | None = None,
+    tile_levels: int | None = None,
+    tile_sizes: str | None = None,
     overlap_rate: float | None = None,
+    min_area_m2: float | None = None,
+    invasion_species: str | None = None,
+    conf_threshold: float | None = None,
+    model_input_size: int | None = None,
     chm: str | None = None,
     dsm: str | None = None,
     dem: str | None = None,
@@ -66,6 +323,26 @@ def run_infer_pipeline(
     from ..db import writer
     from ..detect import get_detector
     from ..cancellation import check_cancelled
+
+    if (task_type or "").lower() == "invasion":
+        return _run_invasion_infer_pipeline(
+            image_path,
+            run_id=run_id,
+            settings=settings,
+            arch=arch,
+            phase_id=phase_id,
+            tract_id=tract_id,
+            tile_size=tile_size,
+            tile_levels=tile_levels,
+            tile_sizes=tile_sizes,
+            overlap_rate=overlap_rate,
+            min_area_m2=min_area_m2,
+            invasion_species=invasion_species,
+            conf_threshold=conf_threshold,
+            model_input_size=model_input_size,
+            export_fmt=export_fmt,
+            tiff_id=tiff_id,
+        )
 
     arch_val = arch or settings.get("detect.arch", "ultralytics")
     db_url = settings.get("url", None)

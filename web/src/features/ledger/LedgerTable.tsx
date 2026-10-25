@@ -34,6 +34,7 @@ import {
     EyeOutlined,
     FileAddOutlined,
     FileSearchOutlined,
+    FileTextOutlined,
     FolderOpenOutlined,
     InfoCircleOutlined,
     ReloadOutlined,
@@ -41,7 +42,7 @@ import {
     UnorderedListOutlined,
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { endpoints, queryKeys, type ArtifactNode, type AssetRow, type AssetTaskStateResult } from "../../shared/api";
+import { endpoints, queryKeys, type ArtifactNode, type AssetRow, type AssetTaskStateResult, type AssetTiffCreate } from "../../shared/api";
 import { env } from "../../shared/config/env";
 import { formatAreaLedgerValue } from "../../entities/effective-area";
 import { ServerFileBrowserModal } from "../../shared/ui/ServerFileBrowserModal";
@@ -67,9 +68,17 @@ export function LedgerTable() {
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const targetRunId = searchParams.get("run_id");
+    const urlQueryFilter = searchParams.get("q") || "";
     const queryClient = useQueryClient();
     const [form] = Form.useForm();
-    const [q, setQ] = useState("");
+    const [q, setQ] = useState(urlQueryFilter);
+
+    useEffect(() => {
+        const nextQ = searchParams.get("q");
+        if (nextQ !== null) {
+            setQ(nextQ);
+        }
+    }, [searchParams]);
     const [mode, setMode] = useState<ViewMode>("list");
     const [modalMode, setModalMode] = useState<ModalMode>(null);
     const [editing, setEditing] = useState<AssetRow | null>(null);
@@ -160,6 +169,9 @@ export function LedgerTable() {
     const [convertModalRow, setConvertModalRow] = useState<AssetRow | null>(null);
     const [moveDirBrowserOpen, setMoveDirBrowserOpen] = useState(false);
     const [dbModalOpen, setDbModalOpen] = useState(false);
+    const [noteRow, setNoteRow] = useState<AssetRow | null>(null);
+    const [noteText, setNoteText] = useState("");
+    const [tagValues, setTagValues] = useState<string[]>([]);
 
     const databasesQuery = useQuery({
         queryKey: queryKeys.databases,
@@ -306,11 +318,30 @@ export function LedgerTable() {
         const rawData = assets.data ?? [];
         let filtered = [...rawData];
         if (kw) {
-            filtered = filtered.filter((r) =>
-                [r.city, r.county, r.town, r.tract_id, r.phase_id, r.image_name, r.run_id, r.status, r.source_path]
+            filtered = filtered.filter((r) => {
+                const tags = Array.isArray(r.tag) ? r.tag : [];
+                if (kw === "入侵种") {
+                    return (
+                        tags.some((t) => String(t).toLowerCase().includes("入侵种"))
+                        || isInvasionRow(r)
+                    );
+                }
+                return [
+                    r.city,
+                    r.county,
+                    r.town,
+                    r.tract_id,
+                    r.phase_id,
+                    r.image_name,
+                    r.run_id,
+                    r.status,
+                    r.source_path,
+                    r.note,
+                    ...tags,
+                ]
                     .filter(Boolean)
-                    .some((v) => String(v).toLowerCase().includes(kw)),
-            );
+                    .some((v) => String(v).toLowerCase().includes(kw));
+            });
         }
 
         if (sortList.length > 0) {
@@ -527,10 +558,10 @@ export function LedgerTable() {
             onHeaderCell: () => ({ onClick: handleHeaderClick("tiff_type") }),
         },
         {
-            title: "推理状态",
+            title: "已检测",
             dataIndex: "status",
             key: "status",
-            width: 85,
+            width: 90,
             render: (_: unknown, row) => inferenceStatusCell(row),
             sorter: true,
             sortOrder: sortList.find((s) => s.columnKey === "status")?.order || null,
@@ -597,22 +628,48 @@ export function LedgerTable() {
             onHeaderCell: () => ({ onClick: handleHeaderClick("area_hm2") }),
         },
         {
-            title: "株数",
+            title: "株数 / 斑块",
             dataIndex: "observation_count",
             key: "observation_count",
-            width: 75,
+            width: 120,
             render: (value: number | undefined, row: AssetRow) => {
                 const count = value ?? 0;
-                if (!count || row.file_exists === false) return count ? count.toLocaleString() : "";
+                const patchCount = row.invasion_patch_count ?? 0;
+                const areaHm2 = Number(row.invasion_area_hm2 ?? 0);
+                const hasTrees = count > 0;
+                const hasPatches = patchCount > 0;
+                if (!hasTrees && !hasPatches) return "";
+                if (row.file_exists === false) {
+                    const parts: string[] = [];
+                    if (hasTrees) parts.push(`${count.toLocaleString()} 株`);
+                    if (hasPatches) parts.push(`${patchCount.toLocaleString()} 斑块`);
+                    return parts.join(" / ");
+                }
                 return (
-                    <Button
-                        type="link"
-                        size="small"
-                        style={{ padding: 0, height: "auto", fontWeight: 500 }}
-                        onClick={() => openObservations(row)}
-                    >
-                        {count.toLocaleString()}
-                    </Button>
+                    <Space size={6} wrap>
+                        {hasTrees ? (
+                            <Button
+                                type="link"
+                                size="small"
+                                style={{ padding: 0, height: "auto", fontWeight: 500 }}
+                                onClick={() => openObservations(row)}
+                            >
+                                {hasPatches ? `${count.toLocaleString()} 株` : count.toLocaleString()}
+                            </Button>
+                        ) : null}
+                        {hasPatches ? (
+                            <Tooltip title={`入侵面积 ${areaHm2.toFixed(4)} hm²，点击打开入侵监测`}>
+                                <Button
+                                    type="link"
+                                    size="small"
+                                    style={{ padding: 0, height: "auto", fontWeight: 500, color: "#eb2f96" }}
+                                    onClick={() => openInvasionMap(row)}
+                                >
+                                    {patchCount.toLocaleString()} 斑块
+                                </Button>
+                            </Tooltip>
+                        ) : null}
+                    </Space>
                 );
             },
             sorter: true,
@@ -632,40 +689,87 @@ export function LedgerTable() {
         {
             title: "操作",
             key: "actions",
-            width: 125,
-            render: (_: unknown, row) => (
-                <Space size={6}>
-                    <Tooltip title={row.file_exists === false ? "原始文件不存在，不可查看" : "查看地图"}>
-                        <Button
-                            type="link"
-                            size="small"
-                            icon={<EyeOutlined />}
-                            disabled={!row.tract_id || row.file_exists === false}
-                            onClick={() => openMap(row)}
-                        />
-                    </Tooltip>
-                    <Tooltip title="编辑元信息">
-                        <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(row)} />
-                    </Tooltip>
-                    {row.tiff_id && row.phase_id ? (
-                        <Popconfirm
-                            title="删除 TIFF 记录"
-                            description={row.status === "已检测" ? "该 TIFF 已推理，确认从数据库中删除?" : "确认从数据库中删除该 TIFF 记录?"}
-                            okText="删除"
-                            cancelText="取消"
-                            onConfirm={() => previewTiffDelete.mutate(row)}
-                        >
-                            <Tooltip title="删除">
-                                <Button danger type="link" size="small" icon={<DeleteOutlined />} />
+            width: 140,
+            render: (_: unknown, row) => {
+                const hasNoteOrTag = Boolean((row.note && row.note.trim()) || (row.tag && row.tag.length > 0));
+                const noteTooltip = hasNoteOrTag ? (
+                    <div style={{ display: "grid", gap: 4, maxWidth: 260 }}>
+                        {row.tag && row.tag.length > 0 ? (
+                            <div>
+                                <strong>标签：</strong>
+                                {row.tag.join("、")}
+                            </div>
+                        ) : null}
+                        {row.note && row.note.trim() ? (
+                            <div style={{ whiteSpace: "pre-wrap" }}>
+                                <strong>备注：</strong>
+                                {row.note}
+                            </div>
+                        ) : null}
+                    </div>
+                ) : "备注与标签";
+
+                return (
+                    <Space size={4}>
+                        <Tooltip title={row.file_exists === false ? "原始文件不存在" : (isInvasionRow(row) ? "入侵监测" : "查看地图")}>
+                            <Button
+                                type="link"
+                                size="small"
+                                icon={<EyeOutlined />}
+                                disabled={!row.tract_id || row.file_exists === false}
+                                onClick={() => openMap(row)}
+                            />
+                        </Tooltip>
+                        <Tooltip title="编辑">
+                            <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(row)} />
+                        </Tooltip>
+                        {row.tiff_id && row.phase_id ? (
+                            <Tooltip title={noteTooltip}>
+                                <Button
+                                    type="link"
+                                    size="small"
+                                    icon={<FileTextOutlined style={{ color: hasNoteOrTag ? "#faad14" : undefined }} />}
+                                    onClick={() => {
+                                        setNoteRow(row);
+                                        setNoteText(row.note || "");
+                                        setTagValues(Array.isArray(row.tag) ? row.tag : []);
+                                    }}
+                                />
                             </Tooltip>
-                        </Popconfirm>
-                    ) : null}
-                </Space>
-            ),
+                        ) : null}
+                        {row.tiff_id && row.phase_id ? (
+                            <Popconfirm
+                                title="删除 TIFF 记录"
+                                description={row.status === "已检测" ? "该 TIFF 已推理，确认从数据库中删除?" : "确认从数据库中删除该 TIFF 记录?"}
+                                okText="删除"
+                                cancelText="取消"
+                                onConfirm={() => previewTiffDelete.mutate(row)}
+                            >
+                                <Tooltip title="删除">
+                                    <Button danger type="link" size="small" icon={<DeleteOutlined />} />
+                                </Tooltip>
+                            </Popconfirm>
+                        ) : null}
+                    </Space>
+                );
+            },
         },
     ];
 
+    function openInvasionMap(row: AssetRow) {
+        const sp = new URLSearchParams();
+        if (row.tract_id) sp.set("tract_id", row.tract_id);
+        if (row.phase_id) sp.set("phase_id", row.phase_id);
+        if (row.tiff_id) sp.set("tiff_id", row.tiff_id);
+        const qs = sp.toString();
+        navigate(qs ? `/invasion?${qs}` : "/invasion");
+    }
+
     function openMap(row: AssetRow) {
+        if (isInvasionRow(row)) {
+            openInvasionMap(row);
+            return;
+        }
         if (!row.city || !row.county || !row.tract_id || !row.phase_id) return;
         const base = [
             "/map",
@@ -682,6 +786,10 @@ export function LedgerTable() {
     }
 
     function openTractMap(row: AssetRow) {
+        if (isInvasionRow(row)) {
+            openInvasionMap(row);
+            return;
+        }
         if (!row.city || !row.county || !row.tract_id || !row.phase_id) return;
         navigate([
             "/map",
@@ -920,6 +1028,62 @@ export function LedgerTable() {
     }
 
     function inferenceStatusCell(row: AssetRow) {
+        const types = Array.isArray(row.inferred_types) ? row.inferred_types : [];
+        if (types.length > 0) {
+            const hasSpecies = types.includes("tree_species");
+            const hasTreeOnly = !hasSpecies && types.includes("tree_only");
+            const hasInvasion = types.includes("invasion");
+            return (
+                <Space size={4} wrap>
+                    {hasTreeOnly ? (
+                        <Tooltip title="单木快检">
+                            <Button
+                                type="link"
+                                size="small"
+                                disabled={!row.source_path}
+                                onClick={() => navigate(taskInferPath(row, "fast"))}
+                                style={{ padding: 0, height: "auto" }}
+                            >
+                                <Tag color="success" style={{ cursor: row.source_path ? "pointer" : "default", margin: 0 }}>
+                                    单木
+                                </Tag>
+                            </Button>
+                        </Tooltip>
+                    ) : null}
+                    {hasSpecies ? (
+                        <Tooltip title="树种精检">
+                            <Button
+                                type="link"
+                                size="small"
+                                disabled={!row.source_path}
+                                onClick={() => navigate(taskInferPath(row, "fine"))}
+                                style={{ padding: 0, height: "auto" }}
+                            >
+                                <Tag color="cyan" style={{ cursor: row.source_path ? "pointer" : "default", margin: 0 }}>
+                                    树种
+                                </Tag>
+                            </Button>
+                        </Tooltip>
+                    ) : null}
+                    {hasInvasion ? (
+                        <Tooltip title="入侵检测">
+                            <Button
+                                type="link"
+                                size="small"
+                                disabled={!row.source_path}
+                                onClick={() => navigate(taskInferPath(row, "invasion"))}
+                                style={{ padding: 0, height: "auto" }}
+                            >
+                                <Tag color="magenta" style={{ cursor: row.source_path ? "pointer" : "default", margin: 0 }}>
+                                    入侵
+                                </Tag>
+                            </Button>
+                        </Tooltip>
+                    ) : null}
+                </Space>
+            );
+        }
+
         if (!row.status || row.status === "") {
             return <Text type="secondary">-</Text>;
         }
@@ -941,7 +1105,7 @@ export function LedgerTable() {
                         style={{ padding: 0, height: "auto" }}
                     >
                         <Tag color="success" style={{ cursor: row.source_path ? "pointer" : "default", margin: 0 }}>
-                            已检测
+                            单木
                         </Tag>
                     </Button>
                 </Tooltip>
@@ -985,8 +1149,9 @@ export function LedgerTable() {
       `}</style>
             <div style={TOOL_ROW}>
                 <Input.Search
-                    placeholder="搜索市 / 县 / 乡镇 / 地块 / 时相 / 影像 / 运行"
+                    placeholder="搜索市 / 县 / 地块 / 时相 / 影像 / 标签 / 备注"
                     allowClear
+                    value={q}
                     onChange={(e) => setQ(e.target.value)}
                     style={SEARCH}
                 />
@@ -1382,6 +1547,61 @@ export function LedgerTable() {
                     databasesQuery.refetch();
                 }}
             />
+            {/* 备注与标签编辑弹窗 */}
+            <Modal
+                open={Boolean(noteRow)}
+                title={noteRow ? `备注与标签 — ${noteRow.image_name || noteRow.tiff_id}` : "备注与标签"}
+                onCancel={() => setNoteRow(null)}
+                confirmLoading={patchTiff.isPending}
+                onOk={() => {
+                    if (!noteRow || !noteRow.phase_id || !noteRow.tiff_id) return;
+                    patchTiff.mutate(
+                        {
+                            row: noteRow,
+                            values: {
+                                note: noteText.trim(),
+                                tag: tagValues.map((t) => String(t).trim()).filter(Boolean),
+                            },
+                        },
+                        {
+                            onSuccess: () => {
+                                setNoteRow(null);
+                            },
+                        }
+                    );
+                }}
+                width={480}
+                destroyOnHidden
+            >
+                <div style={{ display: "grid", gap: 14, paddingTop: 6 }}>
+                    <div>
+                        <div style={{ fontSize: 13, fontWeight: 400, marginBottom: 6 }}>标签</div>
+                        <Select
+                            mode="tags"
+                            style={{ width: "100%" }}
+                            placeholder="创建或选择标签（如：入侵种、带DSM...）"
+                            value={tagValues}
+                            onChange={(vals) => setTagValues(vals)}
+                            tokenSeparators={[",", "，", " "]}
+                            options={[
+                                { value: "入侵种", label: "入侵种" },
+                                { value: "待复核", label: "待复核" },
+                                { value: "带LAS", label: "带LAS" },
+                                { value: "带DSM", label: "带DSM" },
+                            ]}
+                        />
+                    </div>
+                    <div>
+                        <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 6 }}>备注</div>
+                        <Input.TextArea
+                            rows={3}
+                            value={noteText}
+                            onChange={(e) => setNoteText(e.target.value)}
+                            placeholder="任意添加该 TIFF 影像资产的备注..."
+                        />
+                    </div>
+                </div>
+            </Modal>
         </Space>
     );
 }
@@ -1618,7 +1838,19 @@ function TreeLeaf({
             <Text>{row.image_name || row.tiff_id || "未知影像"}</Text>
             {row.status ? statusTag(row.status) : null}
             {row.run_id ? <Text code>{row.run_id}</Text> : null}
-            {row.observation_count ? (
+            {isInvasionRow(row) && (row.invasion_patch_count ?? 0) > 0 ? (
+                <Button
+                    size="small"
+                    type="link"
+                    style={{ padding: 0, height: "auto", color: "#eb2f96" }}
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        openMap(row);
+                    }}
+                >
+                    {(row.invasion_patch_count ?? 0).toLocaleString() + " 斑块"}
+                </Button>
+            ) : row.observation_count ? (
                 <Button
                     size="small"
                     type="link"
@@ -1643,6 +1875,18 @@ function TreeLeaf({
 
 const TRACT_FIELD_KEYS = ["city", "county", "town", "tract_id"];
 
+export function isInvasionRow(row: AssetRow): boolean {
+    const tags = Array.isArray(row.tag) ? row.tag : [];
+    const inferred = Array.isArray(row.inferred_types) ? row.inferred_types : [];
+    return Boolean(
+        tags.some((t) => String(t).includes("入侵种"))
+        || inferred.includes("invasion")
+        || (row.invasion_patch_count ?? 0) > 0
+        || row.active_run_model_arch === "spartina_seg"
+        || row.tract_id?.includes("入侵种")
+    );
+}
+
 function empty(value?: string | null) {
     return value || "";
 }
@@ -1651,8 +1895,13 @@ function rowKey(row: AssetRow): string {
     return [row.city, row.county, row.tract_id, row.phase_id, row.tiff_id, row.run_id].filter(Boolean).join(":");
 }
 
-function taskInferPath(row: AssetRow): string {
+function taskInferPath(row: AssetRow, explicitTaskType?: "fast" | "fine" | "invasion"): string {
     const query = new URLSearchParams();
+    if (explicitTaskType) {
+        query.set("task_type", explicitTaskType);
+    } else if (isInvasionRow(row)) {
+        query.set("task_type", "invasion");
+    }
     if (row.source_path) query.set("input_path", row.source_path);
     if (row.tract_id) query.set("tract_id", row.tract_id);
     if (row.phase_id) query.set("phase_id", row.phase_id);
@@ -1769,5 +2018,327 @@ const ARTIFACT_HEAD: CSSProperties = {
 const RUN_DIR_LINE: CSSProperties = { minWidth: 0, display: "flex", gap: 8, alignItems: "center" };
 const PREVIEW_IMAGE: CSSProperties = { maxWidth: "100%", maxHeight: "70vh", display: "block", margin: "0 auto" };
 const PREVIEW_FRAME: CSSProperties = { width: "100%", height: "70vh", border: "1px solid var(--color-border)" };
+
+export interface ImportTiffModalProps {
+    open: boolean;
+    onClose: () => void;
+    defaultTags?: string[];
+    onSuccess?: (rows: AssetRow[]) => void;
+}
+
+export function ImportTiffModal({ open, onClose, defaultTags, onSuccess }: ImportTiffModalProps) {
+    const queryClient = useQueryClient();
+    const [form] = Form.useForm<AssetTiffCreate>();
+    const [serverFileBrowserOpen, setServerFileBrowserOpen] = useState(false);
+    const [vectorBrowserOpen, setVectorBrowserOpen] = useState(false);
+    const lastInspectedPath = useRef<string>("");
+
+    const [recentPaths, setRecentPaths] = useState<string[]>(() => {
+        try {
+            const raw = localStorage.getItem("4estds_recent_tiff_paths");
+            return raw ? JSON.parse(raw) : [];
+        } catch {
+            return [];
+        }
+    });
+
+    const addRecentPath = (path: string) => {
+        const trimmed = (path || "").trim();
+        if (!trimmed) return;
+        setRecentPaths((prev) => {
+            const next = [trimmed, ...prev.filter((p) => p !== trimmed)].slice(0, 20);
+            try {
+                localStorage.setItem("4estds_recent_tiff_paths", JSON.stringify(next));
+            } catch { }
+            return next;
+        });
+    };
+
+    const assets = useQuery({
+        queryKey: queryKeys.assets,
+        queryFn: endpoints.listAssets,
+        enabled: open,
+    });
+
+    const adminDistricts = useQuery({
+        queryKey: ["admin-districts", env.overviewRegion],
+        queryFn: () => endpoints.listAdminDistricts(env.overviewRegion, 3),
+        staleTime: 24 * 60 * 60 * 1000,
+        gcTime: 24 * 60 * 60 * 1000,
+        retry: false,
+        enabled: open,
+    });
+
+    const inspect = useMutation({
+        mutationFn: endpoints.inspectAssetImage,
+        onSuccess: (data) => {
+            form.setFieldsValue({
+                city: data.city,
+                county: data.county,
+                town: data.town,
+                tract_id: data.suggested_tract_id,
+                phase_id: data.suggested_phase_id,
+                image_name: data.image_name,
+            });
+            if (data.inspect_error) {
+                message.warning("路径无法读取，已保留可推断默认值");
+            } else if (data.geo_error) {
+                message.warning(data.geo_error);
+            } else {
+                message.success("已读取影像属性");
+            }
+        },
+        onError: (e) => message.error(e instanceof Error ? e.message : "影像检查失败"),
+    });
+
+    const createTiff = useMutation({
+        mutationFn: endpoints.createAssetTiff,
+        onSuccess: (data) => {
+            queryClient.setQueryData(queryKeys.assets, data);
+            queryClient.invalidateQueries({ queryKey: queryKeys.assets });
+            queryClient.invalidateQueries({ queryKey: queryKeys.tiffs });
+            queryClient.invalidateQueries({ queryKey: ["invasion-tracts"] });
+            form.resetFields();
+            inspect.reset();
+            lastInspectedPath.current = "";
+            message.success("TIFF 已导入");
+            onSuccess?.(data);
+            onClose();
+        },
+        onError: (e) => message.error(e instanceof Error ? e.message : "录入失败"),
+    });
+
+    const cityValue = Form.useWatch("city", form);
+    const countyValue = Form.useWatch("county", form);
+    const adminRoot = adminDistricts.data?.districts[0];
+    const cityDistricts = adminRoot?.districts ?? [];
+    const activeCity = cityDistricts.find((item) => item.name === cityValue);
+    const countyDistricts = activeCity?.districts ?? [];
+    const activeCounty = countyDistricts.find((item) => item.name === countyValue);
+    const townDistricts = activeCounty?.districts ?? [];
+
+    const cityOptions = useMemo(
+        () => adminOptions([...cityDistricts.map((item) => item.name), ...GUANGDONG_CITY_OPTIONS, ...(assets.data ?? []).map((r) => r.city), inspect.data?.city]),
+        [assets.data, cityDistricts, inspect.data?.city],
+    );
+    const countyOptions = useMemo(
+        () =>
+            adminOptions([
+                ...countyDistricts.map((item) => item.name),
+                ...(assets.data ?? [])
+                    .filter((r) => !cityValue || r.city === cityValue)
+                    .map((r) => r.county),
+                inspect.data?.county,
+            ]),
+        [assets.data, cityValue, countyDistricts, inspect.data?.county],
+    );
+    const townOptions = useMemo(
+        () =>
+            adminOptions([
+                ...townDistricts.map((item) => item.name),
+                ...(assets.data ?? [])
+                    .filter((r) => (!cityValue || r.city === cityValue) && (!countyValue || r.county === countyValue))
+                    .map((r) => r.town),
+                inspect.data?.town,
+            ]),
+        [assets.data, cityValue, countyValue, inspect.data?.town, townDistricts],
+    );
+    const tractOptions = useMemo(() => {
+        const list = [...new Set((assets.data ?? []).map((r) => r.tract_id).filter(Boolean) as string[])];
+        return list.map((v) => ({ value: v, label: v }));
+    }, [assets.data]);
+
+    const pathOptions = useMemo(() => {
+        const existing = Array.from(new Set((assets.data?.map((a) => a.source_path).filter(Boolean) as string[]) || []));
+        const groups: Array<{ label: string; options: Array<{ value: string; label: string }> }> = [];
+        if (recentPaths.length) {
+            groups.push({
+                label: "🕒 最近输入与选择历史",
+                options: recentPaths.map((p) => ({ value: p, label: p })),
+            });
+        }
+        const otherExisting = existing.filter((p) => !recentPaths.includes(p));
+        if (otherExisting.length) {
+            groups.push({
+                label: "📁 已入库 TIFF 路径",
+                options: otherExisting.map((p) => ({ value: p, label: p })),
+            });
+        }
+        return groups;
+    }, [assets.data, recentPaths]);
+
+    return (
+        <>
+            <Modal
+                open={open}
+                title="导入TIFF"
+                onCancel={() => {
+                    form.resetFields();
+                    inspect.reset();
+                    createTiff.reset();
+                    lastInspectedPath.current = "";
+                    onClose();
+                }}
+                onOk={async () => {
+                    const values = await form.validateFields();
+                    createTiff.mutate({
+                        ...values,
+                        tag: defaultTags && defaultTags.length > 0 ? defaultTags : values.tag,
+                    });
+                }}
+                confirmLoading={createTiff.isPending}
+                width={600}
+                destroyOnHidden
+            >
+                <Form form={form} layout="vertical">
+                    <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+                        <Form.Item
+                            name="input_path"
+                            label="TIFF 路径"
+                            rules={[{ required: true, message: "请输入 TIFF 路径" }]}
+                            style={{ flex: 1 }}
+                        >
+                            <AutoComplete
+                                options={pathOptions}
+                                placeholder=""
+                                disabled={inspect.isPending}
+                                filterOption={(inputValue, option) => {
+                                    const v = (option as { value?: string })?.value;
+                                    return v ? v.toLowerCase().includes(inputValue.toLowerCase()) : true;
+                                }}
+                                onSelect={(val: string) => {
+                                    form.setFieldsValue({ input_path: val });
+                                    addRecentPath(val);
+                                    lastInspectedPath.current = val;
+                                    inspect.mutate({ input_path: val });
+                                }}
+                            >
+                                <Input placeholder="" />
+                            </AutoComplete>
+                        </Form.Item>
+                        <div style={{ marginTop: 29 }}>
+                            <Space size={8}>
+                                <Button
+                                    icon={<FolderOpenOutlined />}
+                                    disabled={inspect.isPending}
+                                    onClick={() => setServerFileBrowserOpen(true)}
+                                >
+                                    选择
+                                </Button>
+                                <Button
+                                    type="primary"
+                                    loading={inspect.isPending}
+                                    onClick={() => {
+                                        const val = form.getFieldValue("input_path");
+                                        const trimmed = (val || "").trim();
+                                        if (!trimmed) return;
+                                        addRecentPath(trimmed);
+                                        lastInspectedPath.current = trimmed;
+                                        inspect.mutate({ input_path: trimmed });
+                                    }}
+                                >
+                                    读取属性
+                                </Button>
+                            </Space>
+                        </div>
+                    </div>
+                    {inspect.data ? (
+                        <div style={INSPECT_PANEL}>
+                            <div><Text type="secondary">读取状态：</Text>{inspect.data.inspect_error ? <Text type="danger">{inspect.data.inspect_error}</Text> : <Text type="success">可读取</Text>}</div>
+                            <div><Text type="secondary">TIFF 类型：</Text><Text strong>{inspect.data.tiff_type_label || "-"}</Text></div>
+                            {inspect.data.tiff_type && inspect.data.tiff_type !== "COG" && inspect.data.tiff_type !== "ext_ovr" && inspect.data.tiff_type !== "invalid" ? (
+                                <Alert
+                                    type="warning"
+                                    showIcon
+                                    style={{ marginTop: 6, fontSize: 12, padding: "6px 10px" }}
+                                    message={
+                                        <div style={{ display: "grid", gap: 2 }}>
+                                            <div>导入后，强烈建议转 "OVR" 或 "COG"</div>
+                                            <div>1️⃣ ”*.tif.ovr“ 文件是 tif 文件的外置金字塔, 加速地图渲染。耗时 1～3 分钟。</div>
+                                            <div>2️⃣ "*_cog.tif" 文件是 tif 文件的内置金字塔, 更高效。耗时 3～20 分钟。</div>
+                                            <div>⚠️ 拥有COG后，可删除“*.tif”和“*.tif.ovr”等文件，以节省空间。</div>
+                                        </div>
+                                    }
+                                />
+                            ) : null}
+                        </div>
+                    ) : null}
+                    <div style={FORM_GRID}>
+                        <Form.Item name="city" label="市">
+                            <Select showSearch allowClear placeholder="自动" options={cityOptions} optionFilterProp="label" />
+                        </Form.Item>
+                        <Form.Item name="county" label="县 / 区">
+                            <Select showSearch allowClear placeholder="自动" options={countyOptions} optionFilterProp="label" />
+                        </Form.Item>
+                        <Form.Item name="town" label="乡镇">
+                            <Select showSearch allowClear placeholder="自动" options={townOptions} optionFilterProp="label" />
+                        </Form.Item>
+                        <Form.Item name="tract_id" label="地块名">
+                            <AutoComplete
+                                placeholder="自动（可自定义）"
+                                options={tractOptions}
+                                filterOption={(inputValue, option) =>
+                                    String(option?.value ?? "").toUpperCase().indexOf(inputValue.toUpperCase()) !== -1
+                                }
+                            >
+                                <Input suffix={<DownOutlined style={{ color: "var(--color-text-muted)", opacity: 0.6 }} />} />
+                            </AutoComplete>
+                        </Form.Item>
+                        <Form.Item name="phase_id" label="时相">
+                            <Input placeholder="自动 (格式:20260101)" />
+                        </Form.Item>
+                        <Form.Item name="image_name" label="影像名">
+                            <Input placeholder="默认当前文件名" />
+                        </Form.Item>
+                    </div>
+                    <div style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 8 }}>
+                        <Form.Item
+                            name="vector_path"
+                            label="(可选) 导入外源检测框"
+                            style={{ flex: 1, marginBottom: 8 }}
+                        >
+                            <Input placeholder=".shp / .zip / .geojson / .gpkg" />
+                        </Form.Item>
+                        <div style={{ marginTop: 29 }}>
+                            <Button
+                                icon={<FolderOpenOutlined />}
+                                onClick={() => setVectorBrowserOpen(true)}
+                            >
+                                选择
+                            </Button>
+                        </div>
+                    </div>
+                </Form>
+            </Modal>
+            <ServerFileBrowserModal
+                open={serverFileBrowserOpen}
+                onClose={() => setServerFileBrowserOpen(false)}
+                onSelect={(path) => {
+                    form.setFieldsValue({ input_path: path });
+                    addRecentPath(path);
+                    lastInspectedPath.current = path;
+                    inspect.mutate({ input_path: path });
+                }}
+                selectType="file"
+                title="选择服务端.tif图像"
+                defaultPath={form.getFieldValue("input_path")}
+                allowedExtensions={[".tif", ".tiff", ".img", ".png", ".jpg", ".jpeg", ".dem", ".dsm"]}
+            />
+            <ServerFileBrowserModal
+                open={vectorBrowserOpen}
+                onClose={() => setVectorBrowserOpen(false)}
+                onSelect={(path) => {
+                    form.setFieldsValue({ vector_path: path });
+                    setVectorBrowserOpen(false);
+                }}
+                selectType="file"
+                title="选择场外矢量文件 (.shp, .zip, .geojson, .gpkg, .kmz)"
+                defaultPath={form.getFieldValue("vector_path") || form.getFieldValue("input_path")}
+                allowedExtensions={[".zip", ".shp", ".geojson", ".json", ".gpkg", ".kml", ".kmz", ".fgb"]}
+            />
+        </>
+    );
+}
+
 
 

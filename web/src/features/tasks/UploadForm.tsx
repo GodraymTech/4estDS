@@ -42,11 +42,29 @@ const EXPORT_OPTIONS = [
 const TASK_TYPE_OPTIONS = [
     { value: "fast", label: "红树速检" },
     { value: "fine", label: "树种精检" },
+    { value: "invasion", label: "入侵检测" },
+];
+
+const INVASION_SPECIES_OPTIONS = [
+    { value: "互花米草", label: "互花米草" },
+    // { value: "水葫芦", label: "水葫芦 — 预留", disabled: true },
+];
+
+const SCALE_MODE_OPTIONS = [
+    { value: "levels", label: "预设" },
+    { value: "custom_sizes", label: "自定义" },
+];
+
+const TILE_LEVEL_OPTIONS = [
+    { value: 1, label: "1 级" },
+    { value: 2, label: "2 级" },
+    { value: 3, label: "3 级" },
+    { value: 4, label: "4 级" },
 ];
 
 const TASK_TYPE_TIP = (
     <div style={{ whiteSpace: "pre-line" }}>
-        {`- 红树速检：快速检出所有红树林单木及其死亡植株\n- 树种精检：进一步识别出各植株所属种类，当前支持「秋茄、红海榄、桐花树、木榄、白骨壤、无瓣海桑」`}
+        {`🟢 红树速检：快速检出所有红树林单木及其死亡植株\n🟢 树种精检：进一步识别出各植株所属种类，当前支持「秋茄、红海榄、桐花树、木榄、白骨壤、无瓣海桑」\n🟢 入侵检测：高效识别入侵种影响范围, 当前支持「互花米草」`}
     </div>
 );
 
@@ -120,7 +138,9 @@ export function UploadForm({
                 ...(nextTractId ? { tractId: nextTractId } : {}),
                 ...(nextPhaseId ? { phaseId: nextPhaseId } : {}),
                 ...(nextTiffId ? { tiffId: nextTiffId } : {}),
-                ...(nextTaskType === "fast" || nextTaskType === "fine" ? { taskType: nextTaskType } : {}),
+                ...(nextTaskType === "fast" || nextTaskType === "fine" || nextTaskType === "invasion"
+                    ? { taskType: nextTaskType }
+                    : {}),
             });
         }
     }, [patchDraft, searchParams]);
@@ -173,19 +193,59 @@ export function UploadForm({
             return null;
         }
 
-        const shared = {
-            task_type: draft.taskType || "fast",
-            phase_id: cleanPhaseId || undefined,
-            tile_size: typeof draft.tileSize === "number" ? draft.tileSize : undefined,
-            overlap_rate:
-                typeof draft.overlapPercent === "number" ? draft.overlapPercent / 100 : undefined,
-            dsm: draft.dsmOpen && draft.dsm.trim() ? draft.dsm.trim() : undefined,
-            dem: draft.demOpen && draft.dem.trim() ? draft.dem.trim() : undefined,
-            las: draft.lasOpen && draft.las.trim() ? draft.las.trim() : undefined,
-            export_fmt: draft.exportFmt,
-            tiff_id: draft.tiffId?.trim() || undefined,
-        };
-        const tractId = draft.tractId.trim() || undefined;
+        const isInvasion = draft.taskType === "invasion";
+        if (isInvasion && draft.scaleMode === "custom_sizes") {
+            const rawSizes = (draft.tileSizes || "").trim();
+            if (!rawSizes) {
+                message.warning("请输入自定义尺度列表（逗号分隔正整数，如 2048,4096,8192）");
+                return null;
+            }
+            const parts = rawSizes.split(",").map((s) => s.trim()).filter(Boolean);
+            if (!parts.length || parts.some((p) => !/^\d+$/.test(p) || Number(p) <= 0)) {
+                message.warning("自定义尺度列表格式有误，请输入逗号分隔的正整数（如 2048,4096,8192）");
+                return null;
+            }
+        }
+
+        const shared: Partial<BatchInferItem> = isInvasion
+            ? {
+                  task_type: "invasion",
+                  phase_id: cleanPhaseId || undefined,
+                  tile_levels:
+                      draft.scaleMode === "custom_sizes"
+                          ? undefined
+                          : draft.tileLevels || 3,
+                  tile_sizes:
+                      draft.scaleMode === "custom_sizes"
+                          ? draft.tileSizes.trim()
+                          : undefined,
+                  overlap_rate:
+                      typeof draft.overlapPercent === "number"
+                          ? draft.overlapPercent / 100
+                          : 0.15,
+                  min_area_m2:
+                      typeof draft.minAreaM2 === "number" ? draft.minAreaM2 : 10.0,
+                  invasion_species:
+                      draft.invasionSpecies || "互花米草 (Spartina alterniflora)",
+                  export_fmt: draft.exportFmt,
+                  tiff_id: draft.tiffId?.trim() || undefined,
+              }
+            : {
+                  task_type: draft.taskType || "fast",
+                  phase_id: cleanPhaseId || undefined,
+                  tile_size: typeof draft.tileSize === "number" ? draft.tileSize : undefined,
+                  overlap_rate:
+                      typeof draft.overlapPercent === "number"
+                          ? draft.overlapPercent / 100
+                          : undefined,
+                  dsm: draft.dsmOpen && draft.dsm.trim() ? draft.dsm.trim() : undefined,
+                  dem: draft.demOpen && draft.dem.trim() ? draft.dem.trim() : undefined,
+                  las: draft.lasOpen && draft.las.trim() ? draft.las.trim() : undefined,
+                  export_fmt: draft.exportFmt,
+                  tiff_id: draft.tiffId?.trim() || undefined,
+              };
+        const rawTract = draft.tractId.trim();
+        const tractId = rawTract || undefined;
 
         // 本地上传文件
         if (uploadFile && !draft.inputPath.trim()) {
@@ -259,9 +319,16 @@ export function UploadForm({
                     filename: displayName,
                     fullPath: item.input_path,
                     taskType: item.task_type,
-                    tractId: item.tract_id,
+                    tractId: item.tract_id || suggestedTractId,
                     phaseId: item.phase_id,
                     tileSize: item.tile_size ?? null,
+                    tileSizes:
+                        item.task_type === "invasion"
+                            ? item.tile_sizes ||
+                              [2048, 4096, 8192, 16384]
+                                  .slice(0, item.tile_levels || 3)
+                                  .join(",")
+                            : null,
                     overlapPercent:
                         typeof item.overlap_rate === "number"
                             ? Math.round(item.overlap_rate * 100)
@@ -400,7 +467,10 @@ export function UploadForm({
                     />
                 </div>
                 <div className="task-field-row">
-                    <FieldLabel title="地块 ID" tooltip={TRACT_TIP} />
+                    <FieldLabel
+                        title="地块 ID"
+                        tooltip={TRACT_TIP}
+                    />
                     <Input
                         value={draft.tractId}
                         onChange={(e) => patchDraft({ tractId: e.target.value })}
@@ -414,71 +484,172 @@ export function UploadForm({
                         disabled={busy || isBatch}
                     />
                 </div>
-                <div className="task-field-row">
-                    <FieldLabel title="切片尺寸" />
-                    <InputNumber
-                        value={draft.tileSize}
-                        onChange={(v) => patchDraft({ tileSize: typeof v === "number" ? v : null })}
-                        placeholder="自适应"
-                        min={1}
-                        precision={0}
-                        disabled={busy}
-                        className="task-number"
-                    />
-                </div>
-                <div className="task-field-row">
-                    <FieldLabel title="重叠率" />
-                    <InputNumber
-                        value={draft.overlapPercent}
-                        onChange={(v) => patchDraft({ overlapPercent: typeof v === "number" ? v : null })}
-                        placeholder="自适应"
-                        min={0}
-                        max={50}
-                        precision={0}
-                        addonAfter="%"
-                        disabled={busy}
-                        className="task-number"
-                    />
-                </div>
+                {draft.taskType === "invasion" ? (
+                    <>
+                        <div className="task-field-row">
+                            <FieldLabel
+                                title="入侵种"
+                                tooltip="当前支持「互花米草」"
+                            />
+                            <Select
+                                value={draft.invasionSpecies || "互花米草"}
+                                onChange={(v) => patchDraft({ invasionSpecies: v })}
+                                options={INVASION_SPECIES_OPTIONS}
+                                disabled={busy}
+                                className="task-select"
+                            />
+                        </div>
+                        <div className="task-field-row">
+                            <FieldLabel
+                                title="模式"
+                                tooltip="默认使用 '预设' "
+                            />
+                            <Select
+                                value={draft.scaleMode || "levels"}
+                                onChange={(v) => patchDraft({ scaleMode: v })}
+                                options={SCALE_MODE_OPTIONS}
+                                disabled={busy}
+                                className="task-select"
+                            />
+                        </div>
+                        {(draft.scaleMode || "levels") === "levels" ? (
+                            <div className="task-field-row">
+                                <FieldLabel
+                                    title="分割层级"
+                                    tooltip={`默认 '3级'`}
+                                />
+                                <Select
+                                    value={draft.tileLevels || 3}
+                                    onChange={(v) => patchDraft({ tileLevels: v })}
+                                    options={TILE_LEVEL_OPTIONS}
+                                    disabled={busy}
+                                    className="task-select"
+                                />
+                            </div>
+                        ) : (
+                            <div className="task-field-row">
+                                <FieldLabel
+                                    title="定义尺度"
+                                    tooltip="对应 --tile-sizes <STR>：逗号分隔的正整数切片尺寸，如 2048,4096,8192"
+                                />
+                                <Input
+                                    value={draft.tileSizes}
+                                    onChange={(e) => patchDraft({ tileSizes: e.target.value })}
+                                    placeholder="如 2048,4096,8192"
+                                    disabled={busy}
+                                />
+                            </div>
+                        )}
+                        <div className="task-field-row">
+                            <FieldLabel
+                                title="最小图斑"
+                                tooltip="小于该阈值的碎斑噪点将被过滤"
+                            />
+                            <InputNumber
+                                value={draft.minAreaM2 ?? 10}
+                                onChange={(v) =>
+                                    patchDraft({ minAreaM2: typeof v === "number" ? v : 10 })
+                                }
+                                placeholder="默认 10"
+                                min={0.1}
+                                step={5}
+                                addonAfter="m²"
+                                disabled={busy}
+                                className="task-number"
+                            />
+                        </div>
+                        <div className="task-field-row">
+                            <FieldLabel title="重叠率" />
+                            <InputNumber
+                                value={draft.overlapPercent}
+                                onChange={(v) =>
+                                    patchDraft({ overlapPercent: typeof v === "number" ? v : null })
+                                }
+                                placeholder="默认15"
+                                min={0}
+                                max={50}
+                                precision={0}
+                                addonAfter="%"
+                                disabled={busy}
+                                className="task-number"
+                            />
+                        </div>
+                    </>
+                ) : (
+                    <>
+                        <div className="task-field-row">
+                            <FieldLabel title="切片尺寸" />
+                            <InputNumber
+                                value={draft.tileSize}
+                                onChange={(v) =>
+                                    patchDraft({ tileSize: typeof v === "number" ? v : null })
+                                }
+                                placeholder="自适应"
+                                min={1}
+                                precision={0}
+                                disabled={busy}
+                                className="task-number"
+                            />
+                        </div>
+                        <div className="task-field-row">
+                            <FieldLabel title="重叠率" />
+                            <InputNumber
+                                value={draft.overlapPercent}
+                                onChange={(v) =>
+                                    patchDraft({ overlapPercent: typeof v === "number" ? v : null })
+                                }
+                                placeholder="自适应"
+                                min={0}
+                                max={50}
+                                precision={0}
+                                addonAfter="%"
+                                disabled={busy}
+                                className="task-number"
+                            />
+                        </div>
+                    </>
+                )}
             </div>
 
-            <div className="task-form__section task-form__section--aux">
-                <OptionalPath
-                    title="DSM"
-                    tooltip='使用DSM前, 请确保TIFF状态为"COG / OVR", 否则运行将非常耗时.'
-                    open={draft.dsmOpen}
-                    value={draft.dsm}
-                    onOpen={(open) => patchDraft({ dsmOpen: open })}
-                    onChange={(val) => patchDraft({ dsm: val })}
-                    disabled={busy}
-                    onSelectClick={() =>
-                        openBrowser(draft.dsm, (val) => patchDraft({ dsm: val }), "选择 DSM 路径", "file")
-                    }
-                />
-                <OptionalPath
-                    title="DEM"
-                    open={draft.demOpen}
-                    value={draft.dem}
-                    onOpen={(open) => patchDraft({ demOpen: open })}
-                    onChange={(val) => patchDraft({ dem: val })}
-                    disabled={busy}
-                    onSelectClick={() =>
-                        openBrowser(draft.dem, (val) => patchDraft({ dem: val }), "选择 DEM 路径", "file")
-                    }
-                />
-                <OptionalPath
-                    title="LAS"
-                    tooltip='使用LAS前, 请确保TIFF状态为"COG / OVR", 否则基于DOM的绘图将非常耗时.'
-                    open={draft.lasOpen}
-                    value={draft.las}
-                    onOpen={(open) => patchDraft({ lasOpen: open })}
-                    onChange={(val) => patchDraft({ las: val })}
-                    disabled={busy}
-                    onSelectClick={() =>
-                        openBrowser(draft.las, (val) => patchDraft({ las: val }), "选择 LAS 路径", "file")
-                    }
-                />
-            </div>
+            {draft.taskType !== "invasion" && (
+                <div className="task-form__section task-form__section--aux">
+                    <OptionalPath
+                        title="DSM"
+                        tooltip='使用DSM前, 请确保TIFF状态为"COG / OVR", 否则运行将非常耗时.'
+                        open={draft.dsmOpen}
+                        value={draft.dsm}
+                        onOpen={(open) => patchDraft({ dsmOpen: open })}
+                        onChange={(val) => patchDraft({ dsm: val })}
+                        disabled={busy}
+                        onSelectClick={() =>
+                            openBrowser(draft.dsm, (val) => patchDraft({ dsm: val }), "选择 DSM 路径", "file")
+                        }
+                    />
+                    <OptionalPath
+                        title="DEM"
+                        open={draft.demOpen}
+                        value={draft.dem}
+                        onOpen={(open) => patchDraft({ demOpen: open })}
+                        onChange={(val) => patchDraft({ dem: val })}
+                        disabled={busy}
+                        onSelectClick={() =>
+                            openBrowser(draft.dem, (val) => patchDraft({ dem: val }), "选择 DEM 路径", "file")
+                        }
+                    />
+                    <OptionalPath
+                        title="LAS"
+                        tooltip='使用LAS前, 请确保TIFF状态为"COG / OVR", 否则基于DOM的绘图将非常耗时.'
+                        open={draft.lasOpen}
+                        value={draft.las}
+                        onOpen={(open) => patchDraft({ lasOpen: open })}
+                        onChange={(val) => patchDraft({ las: val })}
+                        disabled={busy}
+                        onSelectClick={() =>
+                            openBrowser(draft.las, (val) => patchDraft({ las: val }), "选择 LAS 路径", "file")
+                        }
+                    />
+                </div>
+            )}
 
             {browserConfig && (
                 <ServerFileBrowserModal

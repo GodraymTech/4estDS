@@ -4,17 +4,17 @@
 mcp_config.json[FC5T]: F:配置工作区级AOCI MCP服务器进程启动参数 | R:code:AGENTS.md | A:json | S:-
 
 ===/home/ray/rays/repos/4estDS/.agents/rules/===
-workspace_rules.md[SC6T]: F:定义工作区AI编码原则与交互规则 | R:- | A:markdown | S:-
+workspace_rules.md[SC6T]: F:定义工作区AI编码原则、交互规范与生产侧发布SOP | R:code:AGENTS.md | A:markdown | S:-
 
 ===/home/ray/rays/repos/4estDS/===
 .dockerignore[OV4T]: F:声明Docker镜像构建时排除的文件与目录 | R:- | A:- | S:-
 .gitattributes[FV4T]: F:规范全平台检出时的LF行尾换行符与文件属性 | R:- | A:- | S:-
-.gitignore[FV5T]: F:声明Git版本控制忽略的缓存、临时文件与运行期产物 | R:- | A:- | S:-
+.gitignore[FV5T]: F:声明Git版本控制忽略的缓存、临时文件、模型产物与运行期数据目录 | R:- | A:- | S:-
 .mcp.json[FC5T]: F:声明项目级MCP配置文件供Claude Code等宿主读取 | R:- | A:json | S:-
-AGENTS.md[SC8S]: F:项目全局Agent工作区准则与AOCI运行合同 | R:code:aoci.txt | A:markdown | S:-
-README.md[SG7M]: F:项目架构说明、功能介绍与部署运行指南 | R:- | A:markdown | S:-
+AGENTS.md[SC8S]: F:项目全局Agent工作区准则、生产发布SOP与AOCI运行合同 | R:code:aoci.txt | A:markdown | S:-
+README.md[SG7M]: F:项目架构说明、开发与生产服务解耦指南及CLI使用手册 | R:code:start.sh,code:scripts/release.sh | A:markdown | S:-
 pyproject.toml[FV8T]: F:Python项目元数据、构建系统与依赖包声明 | R:- | A:pyproject | S:-
-start.sh[OV8M]: F:项目快速启动与多服务编排一键引导脚本 | R:- | A:bash | S:-
+start.sh[OV8M]: F:本地开发环境Redis、Worker、FastAPI(8001)与Vite前端(5174)一键启停编排脚本 | R:code:README.md | A:bash | S:-
 uv.lock[FV8L]: F:uv包管理器依赖精确锁定清单 | R:- | A:uv.lock | S:-
 
 ===/home/ray/rays/repos/4estDS/.github/workflows/===
@@ -24,7 +24,7 @@ ci.yml[OQ6T]: F:GitHub Actions持续集成流水线定义与自动化检查 | R:
 project.yml[XC4T]: F:配置Serena语义分析工具的项目级元数据 | R:- | A:yaml | S:-
 
 ===/home/ray/rays/repos/4estDS/configs/===
-default.yaml[FC7T]: F:系统默认全局配置参数声明 | R:- | A:yaml | S:-
+default.yaml[FC7T]: F:系统默认全局配置参数声明（含单木检测、树种分类与入侵种多尺度分割配置） | R:code:src/forestds/config.py | A:yaml | S:-
 ultralytics_train.yaml[FA6T]: F:Ultralytics YOLO模型训练超参数与数据路径配置 | R:- | A:yaml | S:-
 
 ===/home/ray/rays/repos/4estDS/configs/dinov/===
@@ -76,55 +76,62 @@ debug和优化日志.md[SG5S]: F:项目文档：debug和优化日志 | R:- | A:m
 有效区域与智能复核实施方案.md[SG5L]: F:项目文档：有效区域与智能复核实施方案 | R:- | A:markdown | S:-
 
 ===/home/ray/rays/repos/4estDS/scripts/===
-release.sh[XG5M]: F:辅助维护脚本：release.sh | R:- | A:- | S:-
+release.sh[OV7M]: F:生产制品打包、前端构建、虚拟环境同步与原子软链切换发布脚本 | R:code:configs/default.yaml | A:bash | S:-
 transplant_weights.py[KA5T]: F:模型权重移植与格式转换工具脚本 | R:- | A:- | S:-
+prepare_cls_scenarios.py[KA5M]: F:树种分类正射与航拍数据集规整、GG剔除与7:2:1分层划分脚本 | R:- | A:- | S:-
+train_and_eval_cls.py[KA6M]: F:树种分类双场景训练、独立评测与跨域基准对比脚本 | R:code:scripts/prepare_cls_scenarios.py | A:- | S:-
 
 ===/home/ray/rays/repos/4estDS/src/forestds/===
 __init__.py[EG8T]: F:forestds主包初始化与CLI入口分发 | R:- | A:- | S:-
 __main__.py[EG8T]: F:forestds主包初始化与CLI入口分发 | R:- | A:- | S:-
 cancellation.py[MR7T]: F:长任务协同取消令牌与中断信号控制机制 | R:- | A:- | S:-
-cli.py[EU8L]: F:命令行CLI子命令注册与调度入口 | R:- | A:- | S:-
+cli.py[EU8L]: F:Typer命令行CLI子命令注册与调度入口 | R:code:src/forestds/service.py,code:src/forestds/tasks/infer.py | A:app,cmd_infer | S:-
 config.py[FC8S]: F:系统运行时环境配置与参数模型定义 | R:- | A:- | S:-
-contracts.py[FB7S]: F:核心领域数据契约与接口协议类型声明 | R:- | A:- | S:-
+contracts.py[FB7S]: F:核心领域数据契约与推理请求协议类型声明（含多尺度切片与入侵种检测参数） | R:code:src/forestds/service.py | A:InferenceRequest,BatchInferenceRequest | S:-
 env.py[FC8T]: F:系统运行时环境配置与参数模型定义 | R:- | A:- | S:-
 geo_admin.py[CD7T]: F:地理空间坐标转换与行政区划边界处理：geo_admin | R:- | A:- | S:-
 geo_coords.py[CD7T]: F:地理空间坐标转换与行政区划边界处理：geo_coords | R:- | A:- | S:-
 logging_setup.py[DB6M]: F:实现 src/forestds/logging_setup.py 相关功能 | R:- | A:- | S:-
-paths.py[CG7S]: F:数据存储目录与系统路径解析辅助 | R:- | A:- | S:-
-service.py[DB6S]: F:实现 src/forestds/service.py 相关功能 | R:- | A:- | S:-
+paths.py[CG7M]: F:系统运行期数据目录、模型目录、输出目录与当前激活SQLite数据库路径管理 | R:- | A:home_dir,ensure_home,outputs_dir,models_dir,default_db_path,set_active_db_name | S:-
+service.py[AB8S]: F:推理作业业务外观层，编排核心推理管线、运行状态日志与成果自动发布 | R:code:src/forestds/tasks/infer.py,code:src/forestds/db/writer.py,code:src/forestds/contracts.py | A:run_inference_job,run_batch_inference_job,InferenceError | S:-
+species.py[CB7S]: F:树种英文大写代号与中文显示名称双向规范化映射模块 | R:- | A:SPECIES_CODE_TO_CN,SPECIES_CN_TO_CODE,normalize_species_code,get_species_display_name | S:入库与内部管线统一使用大写英文代号，界面展示映射为中文
 
 ===/home/ray/rays/repos/4estDS/src/forestds/api/===
 __init__.py[EN7T]: F:API支持模块：__init__ | R:- | A:- | S:-
 deps.py[CN7T]: F:API请求依赖注入项定义（数据库会话、租户、用户） | R:- | A:- | S:-
 geojson.py[EN7S]: F:API支持模块：geojson | R:- | A:- | S:-
-main.py[EN8T]: F:FastAPI应用实例初始化、中间件挂载与路由注册 | R:- | A:- | S:-
-schemas.py[FD7L]: F:Pydantic请求与响应数据模型Schema定义 | R:- | A:- | S:-
+main.py[EN8S]: F:FastAPI应用实例初始化、中间件挂载、业务与入侵种路由注册及SPA静态托管 | R:code:src/forestds/api/routers/invasion.py,code:src/forestds/api/routers/jobs.py | A:create_app | S:-
+schemas.py[FD7L]: F:FastAPI请求与响应Pydantic数据模型Schema定义（含单木、台账note/tag/inferred_types、复核与入侵种模型） | R:code:src/forestds/contracts.py | A:AssetRow,AssetTiffCreate,AssetPatch,InferJobCreate,InvasionPatchesSaveRequest,InvasionIngestRequest | S:-
 storage.py[EN7S]: F:API支持模块：storage | R:- | A:- | S:-
 
 ===/home/ray/rays/repos/4estDS/src/forestds/api/routers/===
 __init__.py[EN7T]: F:FastAPI路由端点：__init__ 业务接口 | R:- | A:- | S:-
-assets.py[EN7L]: F:FastAPI路由端点：assets 业务接口 | R:- | A:- | S:-
+assets.py[EN7L]: F:TIFF影像资产（含note/tag备注标签与多推理类型状态）、COG金字塔转换、点云高程、自定义矢量图层与格式转换API路由 | R:code:src/forestds/db/reader.py,code:src/forestds/db/writer.py | A:router | S:-
 geo.py[EN7M]: F:FastAPI路由端点：geo 业务接口 | R:- | A:- | S:-
 health.py[EN7T]: F:FastAPI路由端点：health 业务接口 | R:- | A:- | S:-
-jobs.py[EN7L]: F:FastAPI路由端点：jobs 业务接口 | R:- | A:- | S:-
+jobs.py[EN7L]: F:异步推理任务创建、状态查询、取消与产物下载API路由（支持单木检测与入侵种分割参数透传） | R:code:src/forestds/service.py,code:src/forestds/worker/actors.py | A:router | S:-
 observations.py[EN7T]: F:FastAPI路由端点：observations 业务接口 | R:- | A:- | S:-
 reviews.py[EN7L]: F:FastAPI路由端点：reviews 业务接口 | R:- | A:- | S:-
-tiles.py[EN7L]: F:FastAPI路由端点：tiles 业务接口 | R:- | A:- | S:-
+tiles.py[EN7L]: F:本地GeoTIFF与COG影像WebMercator XYZ动态瓦片渲染与预热缓存API路由 | R:code:src/forestds/db/reader.py | A:router | S:-
 tracts.py[EN7L]: F:FastAPI路由端点：tracts 业务接口 | R:- | A:- | S:-
 uploads.py[EN7T]: F:FastAPI路由端点：uploads 业务接口 | R:- | A:- | S:-
+blackboard.py[EN6M]: F:团队公共备忘录与BlockNote富文本小黑板读写重置API路由 | R:code:src/forestds/db/schema.py | A:router | S:-
+database.py[EN7L]: F:多SQLite工程数据库新增、切换、重命名、导入与备份导出API路由 | R:code:src/forestds/paths.py,code:src/forestds/db/schema.py | A:router | S:-
+invasion.py[EN7M]: F:外来入侵物种监测工作台斑块查询、状态更新、交互编辑保存、矢量入库与多格式导出API路由 | R:code:src/forestds/invasion/segmenter.py,code:src/forestds/db/reader.py,code:src/forestds/db/writer.py | A:router | S:-
 
 ===/home/ray/rays/repos/4estDS/src/forestds/db/===
-__init__.py[PD8T]: F:数据库访问层：__init__ | R:- | A:- | S:-
-models.py[PD8S]: F:SQLAlchemy ORM空间与业务数据模型映射定义 | R:- | A:- | S:-
-reader.py[PD8L]: F:空间数据与业务实体的只读查询封装 | R:- | A:- | S:-
-schema.py[PD8M]: F:SQLAlchemy ORM空间与业务数据模型映射定义 | R:- | A:- | S:-
+__init__.py[PD8T]: F:数据库访问层入口与连接工厂导出 | R:code:src/forestds/db/schema.py | A:get_db_connection | S:-
+models.py[PD8S]: F:SQLAlchemy 2.0 ORM空间与业务数据模型映射定义（含地块、时相、TIFF含note/tag、单木观测与精简入侵种斑块模型） | R:code:src/forestds/db/schema.py | A:Tract,TractPhase,Tiff,RunLog,TreeObservation,InvasionPatch | S:-
+reader.py[PD8L]: F:地块、时相、TIFF资产（含多任务推理状态inferred_types与note/tag）、单木观测、运行记录与入侵种斑块的只读聚合查询服务 | R:code:src/forestds/db/schema.py | A:list_tracts,list_tiffs,list_runs,list_invasion_tracts,fetch_invasion_patches | S:单木观测数与入侵种斑块数独立统计互不覆盖；inferred_types存在树种精检时不重复返回单木状态
+schema.py[PD8L]: F:SQLite核心业务与空间表DDL定义、连接池管理与自动Schema迁移（含tiffs的note/tag列及精简invasion_patches表） | R:code:src/forestds/paths.py | A:init_db,get_db_connection,resolve_db_path,checkpoint_wal | S:-
 tenancy.py[PI8T]: F:多租户数据隔离与上下文管理 | R:- | A:- | S:-
-writer.py[PD8L]: F:事务性业务与空间数据写入及批量更新服务 | R:- | A:- | S:-
+writer.py[PD8L]: F:事务性业务与空间数据写入、单木观测入库、入侵种斑块持久化与TIFF标签自动对齐服务 | R:code:src/forestds/db/schema.py,code:src/forestds/invasion/segmenter.py | A:ensure_tract,ensure_tiff_tags,write_observations,write_invasion_patches,save_invasion_patches_collection,normalize_invasion_tract_id | S:入侵种任务入库自动向tiffs.tag追加"入侵种"且保留已有单木active_run_id不覆盖
 
 ===/home/ray/rays/repos/4estDS/src/forestds/detect/===
-__init__.py[KA8T]: F:单木与林业目标检测后端及推理封装：__init__ | R:- | A:- | S:-
-base.py[KA8M]: F:单木与林业目标检测后端及推理封装：base | R:- | A:- | S:-
+__init__.py[KA8T]: F:单木目标检测与细粒度树种分类适配器层入口导出 | R:code:src/forestds/detect/base.py,code:src/forestds/detect/classifier.py,code:src/forestds/detect/registry.py | A:BaseDetector,Detection,Detections,SpeciesClassifier,get_detector | S:-
+base.py[KA8M]: F:检测器抽象基类、切片读窗、检测框数据结构与动态显存Batch计算 | R:- | A:Window,Detection,Detections,BaseDetector,calculate_max_batch_size | S:-
 registry.py[KA8T]: F:单木与林业目标检测后端及推理封装：registry | R:- | A:- | S:-
+classifier.py[KA8M]: F:单木TREE检测框二级细粒度树种分类推理与标签回填适配器 | R:code:src/forestds/detect/base.py,code:src/forestds/detect/registry.py | A:SpeciesClassifier,refine_species_with_classifier | S:classify.species_map必须包含TREE低置信度兜底项
 
 ===/home/ray/rays/repos/4estDS/src/forestds/detect/backends/===
 __init__.py[KA8T]: F:单木与林业目标检测后端及推理封装：__init__ | R:- | A:- | S:-
@@ -150,12 +157,12 @@ visualize.py[DB6S]: F:实现 src/forestds/export/visualize.py 相关功能 | R:-
 
 ===/home/ray/rays/repos/4estDS/src/forestds/fusion/===
 __init__.py[KA7T]: F:多源遥感数据融合与CHM冠层高度模型计算：__init__ | R:- | A:- | S:-
-chm.py[KA7L]: F:多源遥感数据融合与CHM冠层高度模型计算：chm | R:- | A:- | S:-
+chm.py[KA7L]: F:多源高程数据（DSM/DEM/LAS）融合、CHM冠层高度模型构建与单木树高树冠体积积分计算 | R:code:src/forestds/geo/__init__.py | A:tree_height_from_chm,chm_from_dsm_dem | S:-
 crown.py[KA7M]: F:多源遥感数据融合与CHM冠层高度模型计算：crown | R:- | A:- | S:-
 
 ===/home/ray/rays/repos/4estDS/src/forestds/geo/===
-__init__.py[CD7L]: F:地理空间坐标转换与行政区划边界处理：__init__ | R:- | A:- | S:-
-admin.py[CD7T]: F:地理空间坐标转换与行政区划边界处理：admin | R:- | A:- | S:-
+__init__.py[CD7L]: F:遥感影像地理仿射变换、GSD像元地面尺寸与地块几何覆盖面积解析 | R:code:src/forestds/geo/admin.py,code:src/forestds/geo/coords.py | A:Affine,GeoInfo,resolve_geo,compute_tract_geometry | S:-
+admin.py[CD7T]: F:市县行政区划名称规范化与影像路径默认地块名提取 | R:- | A:normalize_city,normalize_county,region_id,default_tract_id | S:-
 coords.py[CD7T]: F:地理空间坐标转换与行政区划边界处理：coords | R:- | A:- | S:-
 
 ===/home/ray/rays/repos/4estDS/src/forestds/lifecycle/===
@@ -169,16 +176,17 @@ wbf.py[KA7M]: F:检测框融合、WBF加权框融合与后处理优化：wbf | R
 
 ===/home/ray/rays/repos/4estDS/src/forestds/preprocess/===
 __init__.py[AD7T]: F:遥感影像预处理、COG金字塔切片与自适应切块：__init__ | R:- | A:- | S:-
-cog.py[AD7L]: F:遥感影像预处理、COG金字塔切片与自适应切块：cog | R:- | A:- | S:-
-pipeline.py[AD7S]: F:遥感影像预处理、COG金字塔切片与自适应切块：pipeline | R:- | A:- | S:-
+cog.py[AD7L]: F:Cloud Optimized GeoTIFF格式检测、金字塔构建与流式转码实现 | R:code:src/forestds/utils/progress.py | A:inspect_tiff_format,is_tiff_tile_ready,convert_to_cog | S:-
+pipeline.py[AD7S]: F:推理前影像准备、COG路由决策、SCOPE尺度校准与静态切片编排管道 | R:code:src/forestds/preprocess/cog.py,code:src/forestds/preprocess/scope.py | A:prepare_inference_image | S:-
 scope.py[AD7L]: F:遥感影像预处理、COG金字塔切片与自适应切块：scope | R:- | A:- | S:-
 slicing.py[AD7M]: F:遥感影像预处理、COG金字塔切片与自适应切块：slicing | R:- | A:- | S:-
 tiling.py[AD7S]: F:遥感影像预处理、COG金字塔切片与自适应切块：tiling | R:- | A:- | S:-
+asset_tasks.py[AD7L]: F:TIFF影像COG转码、外部金字塔OVR构建与文件迁移后台异步任务管理器 | R:code:src/forestds/preprocess/cog.py,code:src/forestds/db/writer.py | A:AssetTaskState,AssetTaskManager | S:-
 
 ===/home/ray/rays/repos/4estDS/src/forestds/report/===
 __init__.py[DB6S]: F:森林资源调查统计指标计算与报表生成：__init__ | R:- | A:- | S:-
 metrics.py[DB6M]: F:森林资源调查统计指标计算与报表生成：metrics | R:- | A:- | S:-
-render.py[DB6L]: F:森林资源调查统计指标计算与报表生成：render | R:- | A:- | S:-
+render.py[DB6L]: F:森林资源调查统计数据向Markdown、CSV、图表与PDF报告渲染输出 | R:code:src/forestds/report/metrics.py,code:src/forestds/species.py | A:to_markdown,render_report | S:-
 
 ===/home/ray/rays/repos/4estDS/src/forestds/review/===
 __init__.py[DB8T]: F:人工/智能复核工作台领域模型与服务逻辑：__init__ | R:- | A:- | S:-
@@ -186,8 +194,8 @@ domain.py[DB8S]: F:人工/智能复核工作台领域模型与服务逻辑：dom
 drafts.py[DB8T]: F:人工/智能复核工作台领域模型与服务逻辑：drafts | R:- | A:- | S:-
 inference_service.py[DB8L]: F:人工/智能复核工作台领域模型与服务逻辑：inference_service | R:- | A:- | S:-
 merge_service.py[DB8M]: F:人工/智能复核工作台领域模型与服务逻辑：merge_service | R:- | A:- | S:-
-publish_service.py[DB8S]: F:人工/智能复核工作台领域模型与服务逻辑：publish_service | R:- | A:- | S:-
-session_service.py[DB8L]: F:人工/智能复核工作台领域模型与服务逻辑：session_service | R:- | A:- | S:-
+publish_service.py[DB8M]: F:智能复核会话质量校验门禁与观测成果单事务原子发布服务 | R:code:src/forestds/review/session_service.py,code:src/forestds/db/schema.py | A:ReviewPublishService | S:-
+session_service.py[DB8L]: F:单TIFF智能复核会话生命周期管理、工作区状态恢复与增量Patch更新服务 | R:code:src/forestds/review/domain.py,code:src/forestds/review/drafts.py | A:ReviewSessionService | S:-
 
 ===/home/ray/rays/repos/4estDS/src/forestds/review/models/===
 __init__.py[DB8T]: F:人工/智能复核工作台领域模型与服务逻辑：__init__ | R:- | A:- | S:-
@@ -200,10 +208,11 @@ yoloe.py[DB8M]: F:人工/智能复核工作台领域模型与服务逻辑：yolo
 ===/home/ray/rays/repos/4estDS/src/forestds/tasks/===
 __init__.py[AW7T]: F:异步任务执行器定义：__init__ | R:- | A:- | S:-
 clean.py[AW7M]: F:异步任务执行器定义：clean | R:- | A:- | S:-
-infer.py[AW7L]: F:异步任务执行器定义：infer | R:- | A:- | S:-
-preprocess_train.py[AW7L]: F:异步任务执行器定义：preprocess_train | R:- | A:- | S:-
+infer.py[AW8L]: F:单木检测、细粒度树种精检与互花米草入侵种多尺度分割统一推理任务执行器 | R:code:src/forestds/invasion/segmenter.py,code:src/forestds/engine/infer.py,code:src/forestds/db/writer.py | A:run_infer_pipeline | S:task_type=invasion时跳过DSM/DEM/LAS高程融合并规范化地块名为入侵种_{地块名}
+preprocess_train.py[AW7L]: F:模型训练数据集自适应预处理、软链接零拷贝规整与8:2划分执行器 | R:code:src/forestds/paths.py,code:src/forestds/utils/annotations.py | A:safe_link,process_and_link_image | S:-
 preprocess_train_report.py[AW7M]: F:异步任务执行器定义：preprocess_train_report | R:- | A:- | S:-
-train.py[AW7M]: F:异步任务执行器定义：train | R:- | A:- | S:-
+train.py[AW7M]: F:Ultralytics YOLO模型训练数据集自适应规整、data.yaml生成与训练执行器 | R:code:src/forestds/paths.py,code:src/forestds/db/writer.py | A:patch_torch_save | S:-
+vector_import.py[DB7L]: F:外部GIS矢量文件（Shapefile/GeoJSON/KML/GPKG）解析、坐标重投影与TIFF观测记录入库服务 | R:code:src/forestds/db/schema.py,code:src/forestds/species.py | A:VectorInspection,inspect_vector_file,import_vector_to_tiff | S:-
 
 ===/home/ray/rays/repos/4estDS/src/forestds/tools/===
 __init__.py[DB6T]: F:实现 src/forestds/tools/__init__.py 相关功能 | R:- | A:- | S:-
@@ -214,9 +223,9 @@ __init__.py[CG6T]: F:通用图像/TIFF/标注/绘图工具函数：__init__ | R:
 annotations.py[CG6S]: F:通用图像/TIFF/标注/绘图工具函数：annotations | R:- | A:- | S:-
 atomic_io.py[CG6T]: F:通用图像/TIFF/标注/绘图工具函数：atomic_io | R:- | A:- | S:-
 crop_tiff.py[CG6M]: F:通用图像/TIFF/标注/绘图工具函数：crop_tiff | R:- | A:- | S:-
-draw_bbox.py[CG6M]: F:通用图像/TIFF/标注/绘图工具函数：draw_bbox | R:- | A:- | S:-
+draw_bbox.py[CG6M]: F:标注框与静默推理预测框对比可视化绘图工具 | R:code:src/forestds/utils/annotations.py | A:silence_inference_env | S:-
 draw_common.py[CG6S]: F:通用图像/TIFF/标注/绘图工具函数：draw_common | R:- | A:- | S:-
-draw_dsm.py[CG6M]: F:通用图像/TIFF/标注/绘图工具函数：draw_dsm | R:- | A:- | S:-
+draw_dsm.py[CG6M]: F:基于DSM与DEM高程差分绘制影像高程热力图与矢量轮廓工具 | R:code:src/forestds/utils/draw_common.py | A:draw_dsm_main | S:-
 draw_las.py[CG6L]: F:通用图像/TIFF/标注/绘图工具函数：draw_las | R:- | A:- | S:-
 image.py[CG6T]: F:通用图像/TIFF/标注/绘图工具函数：image | R:- | A:- | S:-
 input_inspect.py[CG6M]: F:通用图像/TIFF/标注/绘图工具函数：input_inspect | R:- | A:- | S:-
@@ -225,7 +234,7 @@ standardize_dataset.py[CG6L]: F:通用图像/TIFF/标注/绘图工具函数：st
 
 ===/home/ray/rays/repos/4estDS/src/forestds/worker/===
 __init__.py[MW8T]: F:后台任务队列Broker、Actor与GPU并发锁管理：__init__ | R:- | A:- | S:-
-actors.py[MW8M]: F:后台任务队列Broker、Actor与GPU并发锁管理：actors | R:- | A:- | S:-
+actors.py[MW8M]: F:Dramatiq GPU推理作业Actor封装、模型常驻TTL缓存与底层单线程安全锁控制 | R:code:src/forestds/service.py,code:src/forestds/worker/broker.py | A:batch_actor | S:强制锁定OMP/MKL/OpenCV线程数为1防止多线程CUDA与GDAL段错误
 broker.py[MW8T]: F:后台任务队列Broker、Actor与GPU并发锁管理：broker | R:- | A:- | S:-
 control.py[MW8S]: F:后台任务队列Broker、Actor与GPU并发锁管理：control | R:- | A:- | S:-
 gpu_lock.py[MW8T]: F:后台任务队列Broker、Actor与GPU并发锁管理：gpu_lock | R:- | A:- | S:-
@@ -234,11 +243,11 @@ gpu_lock.py[MW8T]: F:后台任务队列Broker、Actor与GPU并发锁管理：gpu
 .env.example[FV7T]: F:前端工程配置与依赖构建定义：.env.example | R:- | A:- | S:-
 .gitignore[FV7T]: F:前端工程配置与依赖构建定义：.gitignore | R:- | A:- | S:-
 index.html[FV7T]: F:前端工程配置与依赖构建定义：index.html | R:- | A:- | S:-
-package.json[FV7T]: F:前端工程配置与依赖构建定义：package.json | R:- | A:- | S:-
-pnpm-lock.yaml[FV7L]: F:前端工程配置与依赖构建定义：pnpm-lock.yaml | R:- | A:- | S:-
-pnpm-workspace.yaml[FV7T]: F:前端工程配置与依赖构建定义：pnpm-workspace.yaml | R:- | A:- | S:-
+package.json[FV7T]: F:前端Web工程包元数据、构建脚本与依赖声明 | R:- | A:json | S:-
+pnpm-lock.yaml[FV7L]: F:前端pnpm依赖树精确版本锁定清单 | R:code:web/package.json | A:yaml | S:-
+pnpm-workspace.yaml[FV7T]: F:前端pnpm工作区构建许可与Mantine版本覆盖配置 | R:code:web/package.json | A:yaml | S:-
 tsconfig.json[FV7T]: F:前端工程配置与依赖构建定义：tsconfig.json | R:- | A:- | S:-
-vite.config.ts[FV7T]: F:前端工程配置与依赖构建定义：vite.config.ts | R:- | A:- | S:-
+vite.config.ts[FV7T]: F:Vite前端构建与本地开发服务器API反向代理配置 | R:- | A:default | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src-tauri/===
 Cargo.toml[RV7T]: F:Tauri桌面端宿主跨平台壳层实现与配置：Cargo.toml | R:- | A:- | S:-
@@ -268,13 +277,13 @@ AboutModal.tsx[AU8T]: F:前端应用根组件、全局布局Shell与路由提供
 AppFooter.tsx[AU8T]: F:前端应用根组件、全局布局Shell与路由提供者：AppFooter | R:- | A:- | S:-
 AppShell.tsx[AU8S]: F:前端应用根组件、全局布局Shell与路由提供者：AppShell | R:- | A:- | S:-
 Brand.tsx[AU8T]: F:前端应用根组件、全局布局Shell与路由提供者：Brand | R:- | A:- | S:-
-HeaderBar.tsx[AU8T]: F:前端应用根组件、全局布局Shell与路由提供者：HeaderBar | R:- | A:- | S:-
+HeaderBar.tsx[AU8T]: F:应用顶部导航栏组件（含连接状态、公示板抽屉触发器、主题切换与用户菜单） | R:code:web/src/features/blackboard/index.ts,code:web/src/shared/ui/ConnectionStatus.tsx | A:HeaderBar | S:-
 NavRail.tsx[AU8S]: F:前端应用根组件、全局布局Shell与路由提供者：NavRail | R:- | A:- | S:-
 navItems.ts[AU8T]: F:前端应用根组件、全局布局Shell与路由提供者：navItems | R:- | A:- | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/app/styles/===
-global.css[AU8M]: F:前端应用根组件、全局布局Shell与路由提供者：global | R:- | A:- | S:-
-tokens.css[AU8S]: F:前端应用根组件、全局布局Shell与路由提供者：tokens | R:- | A:- | S:-
+global.css[AU8M]: F:前端全局样式重置、滚动条与地图工作台布局样式定义 | R:code:web/src/app/styles/tokens.css | A:css | S:-
+tokens.css[AU8S]: F:前端明暗双主题CSS设计变量Token定义 | R:- | A:css | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/entities/effective-area/===
 api.ts[DD7T]: F:前端实体层数据模型与API Hook封装：api | R:- | A:- | S:-
@@ -308,21 +317,24 @@ detect.ts[AU7S]: F:变化检测与时序指标分析面板组件：detect | R:- 
 index.ts[AU7T]: F:变化检测与时序指标分析面板组件：index | R:- | A:- | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/features/change-metrics/===
-ChangeMetricsPanel.tsx[AU7S]: F:变化检测与时序指标分析面板组件：ChangeMetricsPanel | R:- | A:- | S:-
+ChangeMetricsPanel.tsx[AU7S]: F:多时相林区冠层株数、面积与树高变化量化对比面板组件 | R:code:web/src/features/change-metrics/metrics.ts | A:ChangeMetricsPanel | S:-
 index.ts[AU7T]: F:变化检测与时序指标分析面板组件：index | R:- | A:- | S:-
 metrics.ts[AU7T]: F:变化检测与时序指标分析面板组件：metrics | R:- | A:- | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/features/effective-area-editor/===
-EffectiveAreaEditor.css[AU7S]: F:有效作业区域绘制与编辑功能组件：EffectiveAreaEditor | R:- | A:- | S:-
-EffectiveAreaEditor.tsx[AU7L]: F:有效作业区域绘制与编辑功能组件：EffectiveAreaEditor | R:- | A:- | S:-
+EffectiveAreaEditor.css[AU7M]: F:有效作业区域编辑器布局与工具栏样式表 | R:code:web/src/features/effective-area-editor/EffectiveAreaEditor.tsx | A:css | S:-
+EffectiveAreaEditor.tsx[AU7L]: F:地块有效作业区域多边形绘制、布尔裁剪、历史撤销与矢量导入编辑器组件 | R:code:web/src/features/effective-area-editor/GeometryEditorAdapter.ts,code:web/src/entities/effective-area/index.ts | A:EffectiveAreaEditor | S:-
 GeometryEditorAdapter.ts[AU7M]: F:有效作业区域绘制与编辑功能组件：GeometryEditorAdapter | R:- | A:- | S:-
 geometryOperations.ts[AU7S]: F:有效作业区域绘制与编辑功能组件：geometryOperations | R:- | A:- | S:-
 history.ts[AU7T]: F:有效作业区域绘制与编辑功能组件：history | R:- | A:- | S:-
 index.ts[AU7T]: F:有效作业区域绘制与编辑功能组件：index | R:- | A:- | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/features/ledger/===
-LedgerTable.tsx[AU7L]: F:单木观测记录与台账表格数据管理组件：LedgerTable | R:- | A:- | S:-
-index.ts[AU7T]: F:单木观测记录与台账表格数据管理组件：index | R:- | A:- | S:-
+LedgerTable.tsx[AU8L]: F:地块与TIFF影像资产台账表格组件（支持单木/树种互斥与入侵种状态标签、株数与斑块并列跳转、note/tag备注标签编辑及可复用导入TIFF弹窗） | R:code:web/src/shared/api/endpoints.ts,code:web/src/pages/InvasionPage.tsx,code:web/src/pages/MapWorkspacePage.tsx | A:LedgerTable,ImportTiffModal,isInvasionRow | S:搜索框支持按tag和note过滤；ImportTiffModal供/ledger与/invasion共用
+index.ts[AU7T]: F:监管台账特性模块公共导出入口（导出LedgerTable、ImportTiffModal与isInvasionRow） | R:code:web/src/features/ledger/LedgerTable.tsx | A:LedgerTable,ImportTiffModal,isInvasionRow | S:-
+ConvertFormatModal.tsx[AU7M]: F:TIFF影像COG转码与OVR外部金字塔构建任务配置弹窗组件 | R:code:web/src/shared/api/endpoints.ts | A:ConvertFormatModal | S:-
+DatabaseManagerModal.tsx[AU7L]: F:多SQLite工程数据库切换、新建、重命名、导入与备份管理弹窗组件 | R:code:web/src/shared/api/endpoints.ts | A:DatabaseManagerModal | S:-
+ImportVectorModal.tsx[AU7M]: F:外部GIS矢量文件字段映射预览与单木观测记录入库弹窗组件 | R:code:web/src/shared/api/endpoints.ts,code:web/src/shared/ui/ServerFileBrowserModal.tsx | A:VectorImportCollapse,ImportVectorModal | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/features/measure/===
 MeasureToolbar.tsx[AU7S]: F:前端业务功能特性模块：MeasureToolbar | R:- | A:- | S:-
@@ -331,8 +343,8 @@ measureModel.ts[AU7T]: F:前端业务功能特性模块：measureModel | R:- | A
 
 ===/home/ray/rays/repos/4estDS/web/src/features/observations/===
 ExportColumnsModal.tsx[AU7M]: F:单木观测记录与台账表格数据管理组件：ExportColumnsModal | R:- | A:- | S:-
-ObservationDetailDrawer.tsx[AU7M]: F:单木观测记录与台账表格数据管理组件：ObservationDetailDrawer | R:- | A:- | S:-
-TreeObservationsTable.tsx[AU7L]: F:单木观测记录与台账表格数据管理组件：TreeObservationsTable | R:- | A:- | S:-
+ObservationDetailDrawer.tsx[AU7M]: F:单木观测记录详情侧边抽屉组件（含空间坐标、冠幅树高指标与地图定位跳转） | R:code:web/src/shared/lib/species.ts | A:ObservationDetailDrawer | S:-
+TreeObservationsTable.tsx[AU7L]: F:单木观测明细表格过滤、树种中文展示、自定义列导出与详情抽屉联动组件 | R:code:web/src/features/observations/ObservationDetailDrawer.tsx,code:web/src/features/observations/ExportColumnsModal.tsx | A:TreeObservationsTable | S:-
 index.ts[AU7T]: F:单木观测记录与台账表格数据管理组件：index | R:- | A:- | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/features/overview/===
@@ -341,7 +353,7 @@ OverviewMap.tsx[AU7T]: F:林区全景概览仪表盘与地图展示组件：Over
 TractMarker.ts[AU7T]: F:林区全景概览仪表盘与地图展示组件：TractMarker | R:- | A:- | S:-
 TractProfileCard.tsx[AU7S]: F:林区全景概览仪表盘与地图展示组件：TractProfileCard | R:- | A:- | S:-
 index.ts[AU7T]: F:林区全景概览仪表盘与地图展示组件：index | R:- | A:- | S:-
-tractGeo.ts[AU7T]: F:林区全景概览仪表盘与地图展示组件：tractGeo | R:- | A:- | S:-
+tractGeo.ts[AU7T]: F:地块质心坐标校验与点集外接包围盒计算辅助函数 | R:code:web/src/shared/map-core/index.ts | A:tractCenter,pointsBounds | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/features/reports/===
 ReportHub.tsx[AU7M]: F:前端业务功能特性模块：ReportHub | R:- | A:- | S:-
@@ -349,28 +361,28 @@ index.ts[AU7T]: F:前端业务功能特性模块：index | R:- | A:- | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/features/review-workbench/===
 AttemptPanel.tsx[AU8M]: F:智能复核工作台功能组件：AttemptPanel | R:- | A:- | S:-
-CanvasViewer.tsx[AU8L]: F:智能复核工作台功能组件：CanvasViewer | R:- | A:- | S:-
+CanvasViewer.tsx[AU8L]: F:智能复核工作台MapLibre影像画布、检测框交互编辑与提示框绘制核心视图组件 | R:code:web/src/features/review-workbench/store.ts,code:web/src/shared/map-core/index.ts | A:CanvasViewer,ReviewMapHandle | S:-
 CategoryPanel.tsx[AU8M]: F:智能复核工作台功能组件：CategoryPanel | R:- | A:- | S:-
 ItemInspector.tsx[AU8S]: F:智能复核工作台功能组件：ItemInspector | R:- | A:- | S:-
-ObjectList.tsx[AU8S]: F:智能复核工作台功能组件：ObjectList | R:- | A:- | S:-
-ObjectThumbnailBar.tsx[AU8S]: F:智能复核工作台功能组件：ObjectThumbnailBar | R:- | A:- | S:-
-PromptPanel.tsx[AU8L]: F:智能复核工作台功能组件：PromptPanel | R:- | A:- | S:-
-ReviewWorkbench.css[AU8L]: F:智能复核工作台功能组件：ReviewWorkbench | R:- | A:- | S:-
-ReviewWorkbench.tsx[AU8M]: F:智能复核工作台功能组件：ReviewWorkbench | R:- | A:- | S:-
+ObjectList.tsx[AU8S]: F:智能复核工作台按类别分组的观测对象列表、显隐控制与删除组件 | R:code:web/src/features/review-workbench/store.ts | A:ObjectList | S:-
+ObjectThumbnailBar.tsx[AU8S]: F:智能复核工作台底部对象缩略状态栏与快速定位组件 | R:code:web/src/features/review-workbench/store.ts | A:ObjectThumbnailBar | S:-
+PromptPanel.tsx[AU8L]: F:智能复核工作台多模态提示词（文本Prompt与视觉框样本）配置及AI重推理触发面板组件 | R:code:web/src/features/review-workbench/store.ts,code:web/src/shared/api/endpoints.ts | A:PromptPanel | S:-
+ReviewWorkbench.css[AU8L]: F:智能复核工作台明暗主题与三栏画布布局样式表 | R:code:web/src/features/review-workbench/ReviewWorkbench.tsx | A:css | S:-
+ReviewWorkbench.tsx[AU8M]: F:智能复核工作台主容器组件，编排画布、工具栏、提示词重推理、撤销重做与成果发布 | R:code:web/src/features/review-workbench/CanvasViewer.tsx,code:web/src/features/review-workbench/PromptPanel.tsx,code:web/src/entities/review/index.ts | A:ReviewWorkbench | S:-
 StatusBar.tsx[AU8T]: F:智能复核工作台功能组件：StatusBar | R:- | A:- | S:-
 TiffInfoPanel.tsx[AU8S]: F:智能复核工作台功能组件：TiffInfoPanel | R:- | A:- | S:-
-ToolRail.tsx[AU8M]: F:智能复核工作台功能组件：ToolRail | R:- | A:- | S:-
+ToolRail.tsx[AU8M]: F:智能复核工作台左侧垂直工具栏组件（选择、画框、AI视觉采样、底图切换与视口控制） | R:code:web/src/features/review-workbench/store.ts | A:ToolRail | S:-
 TopBar.tsx[AU8T]: F:智能复核工作台功能组件：TopBar | R:- | A:- | S:-
 index.ts[AU8T]: F:智能复核工作台功能组件：index | R:- | A:- | S:-
 store.ts[AU8M]: F:智能复核工作台功能组件：store | R:- | A:- | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/features/tasks/===
-JobStatusCell.tsx[AU7T]: F:任务处理中心与上传进度监控组件：JobStatusCell | R:- | A:- | S:-
-TasksCenter.css[AU7L]: F:任务处理中心与上传进度监控组件：TasksCenter | R:- | A:- | S:-
-TasksCenter.tsx[AU7L]: F:任务处理中心与上传进度监控组件：TasksCenter | R:- | A:- | S:-
-UploadForm.tsx[AU7L]: F:任务处理中心与上传进度监控组件：UploadForm | R:- | A:- | S:-
+JobStatusCell.tsx[AU7T]: F:推理作业状态轮询标签、错误信息提示与排队终止按钮单元格组件 | R:code:web/src/shared/api/endpoints.ts | A:JobStatusCell | S:-
+TasksCenter.css[AU7L]: F:任务中心双栏控制台、表单面板与实时日志终端样式表 | R:code:web/src/features/tasks/TasksCenter.tsx | A:css | S:-
+TasksCenter.tsx[AU7L]: F:推理任务监控中心组件，提供实时切片进度、日志流、单木与入侵种指标展示及工作台跳转 | R:code:web/src/features/tasks/UploadForm.tsx,code:web/src/features/tasks/jobsStore.ts,code:web/src/shared/api/endpoints.ts | A:TasksCenter | S:支持?task_type=invasion自动预选入侵检测任务类型，完成时可一键跳转/invasion工作台
+UploadForm.tsx[AU7L]: F:推理任务创建表单组件，支持单木快检、树种精检与互花米草入侵种多尺度分割参数配置 | R:code:web/src/features/tasks/jobsStore.ts,code:web/src/shared/api/endpoints.ts | A:UploadForm | S:taskType=invasion时隐藏DSM/DEM/LAS高程输入，支持1~4级预设尺度(默认3级)与自定义--tile-sizes互斥切换
 index.ts[AU7T]: F:任务处理中心与上传进度监控组件：index | R:- | A:- | S:-
-jobsStore.ts[AU7T]: F:任务处理中心与上传进度监控组件：jobsStore | R:- | A:- | S:-
+jobsStore.ts[AU7S]: F:任务中心已提交作业队列与表单参数草稿持久化Zustand Store | R:- | A:useJobsStore,SubmittedJob,UploadDraft | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/features/temporal-wipe/===
 PhaseSlider.tsx[AU7T]: F:多时相遥感影像卷帘对比功能组件：PhaseSlider | R:- | A:- | S:-
@@ -388,12 +400,12 @@ AdminPage.tsx[EU7S]: F:前端主页面视图组件：AdminPage | R:- | A:- | S:-
 AlertsPage.tsx[EU7T]: F:前端主页面视图组件：AlertsPage | R:- | A:- | S:-
 AtlasPage.tsx[EU7S]: F:前端主页面视图组件：AtlasPage | R:- | A:- | S:-
 CarbonPage.tsx[EU7S]: F:前端主页面视图组件：CarbonPage | R:- | A:- | S:-
-ChangePage.tsx[EU7M]: F:前端主页面视图组件：ChangePage | R:- | A:- | S:-
-DashboardPage.tsx[EU7L]: F:前端主页面视图组件：DashboardPage | R:- | A:- | S:-
+ChangePage.tsx[EU7M]: F:跨时相遥感影像卷帘对比与冠层变化量化分析页面视图组件 | R:code:web/src/features/temporal-wipe/index.ts,code:web/src/features/change-metrics/index.ts | A:ChangePage | S:-
+DashboardPage.tsx[EU7L]: F:平台统计看板页面组件，展示树种分布、树高冠幅直方图与地块台账审计概览 | R:code:web/src/entities/tract/index.ts | A:DashboardPage | S:-
 ForbiddenPage.tsx[EU7T]: F:前端主页面视图组件：ForbiddenPage | R:- | A:- | S:-
-InvasionPage.tsx[EU7T]: F:前端主页面视图组件：InvasionPage | R:- | A:- | S:-
+InvasionPage.tsx[EU8L]: F:外来入侵物种（互花米草）GIS监测工作台页面，提供可拖拽折叠的影像列表与监测概况浮框，并复用图层系统与台账导入TIFF弹窗 | R:code:web/src/features/ledger/LedgerTable.tsx,code:web/src/features/map-layers/TemporaryLayersPanel.tsx,code:web/src/shared/ui/DraggableDockPanel.tsx | A:InvasionPage | S:-
 LedgerPage.tsx[EU7T]: F:前端主页面视图组件：LedgerPage | R:- | A:- | S:-
-MapWorkspacePage.tsx[EU7L]: F:前端主页面视图组件：MapWorkspacePage | R:- | A:- | S:-
+MapWorkspacePage.tsx[EU8L]: F:单木冠层解译一张图主工作台页面，集成COG瓦片、单木图层、有效区域编辑、自定义图层与时相切换 | R:code:web/src/shared/map-core/index.ts,code:web/src/features/effective-area-editor/index.ts,code:web/src/features/map-layers/TemporaryLayersPanel.tsx | A:MapWorkspacePage | S:-
 NotFoundPage.tsx[EU7T]: F:前端主页面视图组件：NotFoundPage | R:- | A:- | S:-
 OverviewPage.tsx[EU7T]: F:前端主页面视图组件：OverviewPage | R:- | A:- | S:-
 ReportsPage.tsx[EU7T]: F:前端主页面视图组件：ReportsPage | R:- | A:- | S:-
@@ -404,10 +416,10 @@ TreeObservationsPage.tsx[EU7T]: F:前端主页面视图组件：TreeObservations
 
 ===/home/ray/rays/repos/4estDS/web/src/shared/api/===
 client.ts[IN8S]: F:前端Axios/REST API请求客户端与接口定义：client | R:- | A:- | S:-
-endpoints.ts[IN8M]: F:前端Axios/REST API请求客户端与接口定义：endpoints | R:- | A:- | S:-
+endpoints.ts[IN8L]: F:前端全量REST API端点请求方法封装（含地块、资产、作业、复核、图层、数据库与入侵种工作台接口） | R:code:web/src/shared/api/client.ts,code:web/src/shared/api/types.ts | A:endpoints | S:-
 index.ts[IN8T]: F:前端Axios/REST API请求客户端与接口定义：index | R:- | A:- | S:-
-queryKeys.ts[IN8T]: F:前端Axios/REST API请求客户端与接口定义：queryKeys | R:- | A:- | S:-
-types.ts[IN8L]: F:前端Axios/REST API请求客户端与接口定义：types | R:- | A:- | S:-
+queryKeys.ts[IN8T]: F:TanStack Query全局缓存键工厂定义 | R:code:web/src/shared/api/types.ts | A:queryKeys | S:-
+types.ts[IN8L]: F:前端与后端API交互的全量TypeScript数据契约类型声明（含资产note/tag/inferred_types、入侵种工作台与多尺度分割类型） | R:- | A:AssetRow,AssetTiffCreate,AssetPatch,JobDetail,InvasionTractItem,InvasionPatchProperties | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/shared/auth/===
 RoleContext.tsx[CI7T]: F:前端用户权限鉴权与角色上下文管理：RoleContext | R:- | A:- | S:-
@@ -426,19 +438,19 @@ index.tsx[CG6M]: F:前端通用工具与配置：index | R:- | A:- | S:-
 ===/home/ray/rays/repos/4estDS/web/src/shared/lib/===
 format.ts[CG6T]: F:前端通用工具与配置：format | R:- | A:- | S:-
 geodesy.ts[CG6T]: F:前端通用工具与配置：geodesy | R:- | A:- | S:-
-platform.ts[CG6T]: F:前端通用工具与配置：platform | R:- | A:- | S:-
-species.ts[CG6T]: F:前端通用工具与配置：species | R:- | A:- | S:-
+platform.ts[CG6T]: F:Web与Tauri桌面端运行环境探测及Windows/WSL跨平台路径规范化辅助函数 | R:- | A:currentPlatform,isDesktop,isWeb,normalizeUserPath | S:-
+species.ts[CG6T]: F:前端树种英文代号与中文显示名称双向映射及格式化工具函数 | R:- | A:SPECIES_CODE_TO_CN,SPECIES_CN_TO_CODE,formatSpeciesName,toSpeciesCode | S:-
 useConnectionStatus.ts[CG6M]: F:前端通用工具与配置：useConnectionStatus | R:- | A:- | S:-
 useReducedMotion.ts[CG6T]: F:前端通用工具与配置：useReducedMotion | R:- | A:- | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/shared/map-core/===
 MapController.ts[IU8T]: F:MapLibre/OpenLayers地图引擎底层集成与控制器：MapController | R:- | A:- | S:-
-MapLibreController.ts[IU8M]: F:MapLibre/OpenLayers地图引擎底层集成与控制器：MapLibreController | R:- | A:- | S:-
+MapLibreController.ts[IU8L]: F:基于MapLibre GL的地图引擎控制器实现（封装底图切换、COG栅格瓦片叠加、GeoJSON点线面渲染与事件分发） | R:code:web/src/shared/map-core/MapController.ts,code:web/src/shared/map-core/types.ts | A:MapLibreController | S:-
 basemap.ts[IU8T]: F:MapLibre/OpenLayers地图引擎底层集成与控制器：basemap | R:- | A:- | S:-
-geo.ts[IU8T]: F:MapLibre/OpenLayers地图引擎底层集成与控制器：geo | R:- | A:- | S:-
-index.ts[IU8T]: F:MapLibre/OpenLayers地图引擎底层集成与控制器：index | R:- | A:- | S:-
+geo.ts[IU8T]: F:从GeoJSON FeatureCollection递归计算经纬度外接包围盒的纯函数工具 | R:code:web/src/shared/map-core/types.ts | A:boundsOf | S:-
+index.ts[IU8T]: F:地图核心引擎统一公共导出入口与MapController依赖倒置工厂函数 | R:code:web/src/shared/map-core/MapLibreController.ts,code:web/src/shared/map-core/basemap.ts | A:createMapController,boundsOf,BASEMAPS,defaultBasemap | S:-
 provinceBoundary.ts[IU8S]: F:MapLibre/OpenLayers地图引擎底层集成与控制器：provinceBoundary | R:- | A:- | S:-
-types.ts[IU8T]: F:MapLibre/OpenLayers地图引擎底层集成与控制器：types | R:- | A:- | S:-
+types.ts[IU8S]: F:地图核心引擎中立地理空间数据类型声明与经纬度包围盒合法性校验函数 | R:- | A:LngLat,BBox,GeoJson,GeoJsonLayerSpec,isValidLngLat,isValidBBox | S:-
 
 ===/home/ray/rays/repos/4estDS/web/src/shared/map-core/province-boundaries/===
 guangdong.json[IU8T]: F:MapLibre/OpenLayers地图引擎底层集成与控制器：guangdong | R:- | A:- | S:-
@@ -447,9 +459,37 @@ guangdong_buffered.json[IU8T]: F:MapLibre/OpenLayers地图引擎底层集成与�
 ===/home/ray/rays/repos/4estDS/web/src/shared/ui/===
 ConnectionStatus.css[CU6T]: F:全局通用UI组件与地图悬浮面板：ConnectionStatus | R:- | A:- | S:-
 ConnectionStatus.tsx[CU6S]: F:全局通用UI组件与地图悬浮面板：ConnectionStatus | R:- | A:- | S:-
-MapFloatingToolbar.tsx[CU6S]: F:全局通用UI组件与地图悬浮面板：MapFloatingToolbar | R:- | A:- | S:-
-MapGlassPanel.tsx[CU6T]: F:全局通用UI组件与地图悬浮面板：MapGlassPanel | R:- | A:- | S:-
+MapFloatingToolbar.tsx[CU6S]: F:地图顶部悬浮工具栏组件（提供底图切换、像元分辨率与缩放级别徽标、视野复位及扩展操作插槽） | R:code:web/src/shared/map-core/index.ts | A:MapFloatingToolbar | S:-
+MapGlassPanel.tsx[CU6T]: F:地图悬浮毛玻璃质感容器面板组件（支持自定义不透明度与背景模糊度） | R:- | A:MapGlassPanel,MapGlassPanelProps | S:-
 MapStage.tsx[CU6T]: F:全局通用UI组件与地图悬浮面板：MapStage | R:- | A:- | S:-
 PageContainer.tsx[CU6T]: F:全局通用UI组件与地图悬浮面板：PageContainer | R:- | A:- | S:-
-ServerFileBrowserModal.tsx[CU6M]: F:全局通用UI组件与地图悬浮面板：ServerFileBrowserModal | R:- | A:- | S:-
+ServerFileBrowserModal.tsx[CU6M]: F:服务端文件系统目录浏览、扩展名过滤与路径选择弹窗组件 | R:code:web/src/shared/api/endpoints.ts,code:web/src/shared/lib/platform.ts | A:ServerFileBrowserModal,ServerFileBrowserModalProps | S:-
 TemporalWipe.tsx[CU6M]: F:全局通用UI组件与地图悬浮面板：TemporalWipe | R:- | A:- | S:-
+DraggableDockPanel.tsx[CU6M]: F:地图工作台悬浮面板四角磁吸停靠、拖拽重排与高度堆叠上下文管理组件 | R:- | A:DockProvider,DraggableDockPanel,DockCorner | S:-
+
+===/home/ray/rays/repos/4estDS/.agents/skills/grill-me/===
+SKILL.md[SC5T]: F:定义/grill-me交互式设计决策树追问技能规范 | R:- | A:markdown | S:-
+
+===/home/ray/rays/repos/4estDS/.agents/skills/grilling/===
+SKILL.md[SC5T]: F:定义grilling方案决策树分轮追问技能规范 | R:- | A:markdown | S:-
+
+===/home/ray/rays/repos/4estDS/src/forestds/invasion/===
+__init__.py[KA7T]: F:外来入侵物种多尺度实例分割与GIS斑块分析引擎导出入口 | R:code:src/forestds/invasion/segmenter.py | A:SpartinaSegmenter,InvasionPatchRecord,resolve_tile_sizes,export_invasion_patches | S:-
+segmenter.py[KA8L]: F:互花米草等外来入侵种多尺度切片分割、流式掩膜融合、测地面积形状指数计算与GeoJSON/Shapefile/CSV导出引擎 | R:code:src/forestds/paths.py,code:src/forestds/cancellation.py | A:SpartinaSegmenter,resolve_tile_sizes,calculate_polygon_metrics,classify_patch_risk,export_invasion_patches | S:tile_levels(1~4默认3)与tile_sizes及tile_size三者互斥；流式分块掩膜避免超大GeoTIFF整图載入内存
+
+===/home/ray/rays/repos/4estDS/web/src/features/blackboard/===
+BlackboardDrawer.tsx[AU6M]: F:可拖拽调宽的团队小黑板侧边抽屉容器与同步状态栏组件 | R:code:web/src/features/blackboard/BlackboardEditor.tsx,code:web/src/shared/api/endpoints.ts | A:BlackboardDrawer | S:-
+BlackboardEditor.tsx[AU6S]: F:基于BlockNote的富文本块级防抖自动保存编辑器组件 | R:code:web/src/shared/api/endpoints.ts | A:BlackboardEditor | S:-
+index.ts[AU6T]: F:团队小黑板特性模块导出入口 | R:code:web/src/features/blackboard/BlackboardDrawer.tsx | A:BlackboardDrawer | S:-
+
+===/home/ray/rays/repos/4estDS/web/src/features/map-layers/===
+AttributeTableDrawer.tsx[AU7L]: F:GIS矢量图层要素属性表查看、字段增删改、搜索过滤与定位抽屉组件 | R:code:web/src/features/map-layers/exportHelper.ts | A:AttributeTableDrawer | S:-
+LayerSymbologyModal.tsx[AU7M]: F:GIS矢量图层单色与按属性字段唯一值分类符号化渲染配置弹窗组件 | R:code:web/src/features/map-layers/symbologyHelper.ts | A:LayerSymbologyModal | S:-
+SelectedFeaturePopup.tsx[AU7L]: F:地图选中矢量要素几何量算与属性快捷编辑悬浮卡片组件 | R:code:web/src/features/map-layers/tempLayersStore.ts,code:web/src/shared/lib/geodesy.ts | A:SelectedFeaturePopup | S:-
+TemporaryLayersPanel.tsx[AU7L]: F:自定义与外部导入GIS矢量图层管理、符号化、属性表、在线编辑与业务入库转化面板组件 | R:code:web/src/features/map-layers/tempLayersStore.ts,code:web/src/features/map-layers/VectorIngestModal.tsx | A:TemporaryLayersPanel | S:-
+VectorIngestModal.tsx[AU7M]: F:矢量数据存入数据库双列四表选择弹窗组件（支持地块有效面积、单木观测台账、通用矢量资产与表4入侵种检测库） | R:code:web/src/shared/api/endpoints.ts | A:VectorIngestModal | S:-
+VectorLayerEditorAdapter.ts[AU7L]: F:基于TerraDraw与MapLibre的矢量要素绘制、顶点拖拽编辑与选择适配器 | R:- | A:VectorLayerEditorAdapter,VectorEditorMode | S:-
+VectorLayerEditorBar.tsx[AU7L]: F:矢量图层在线交互编辑浮动工具栏组件（支持点线面绘制、撤销重做、删除与保存） | R:code:web/src/features/map-layers/VectorLayerEditorAdapter.ts | A:VectorLayerEditorBar | S:-
+exportHelper.ts[AU6T]: F:矢量图层GeoJSON前端直出与Shapefile压缩包下载辅助函数 | R:code:web/src/shared/api/endpoints.ts | A:exportGeoJsonFile,exportShapefileZipFile,downloadBlob | S:-
+symbologyHelper.ts[AU6S]: F:GeoJSON属性字段提取、分类配色规则生成与MapLibre样式表达式构建辅助 | R:- | A:GIS_PALETTE,extractAttributeFields,generateCategorizedSymbology,buildMapLibreColorExpression | S:-
+tempLayersStore.ts[AU7L]: F:自定义与外部矢量图层状态、可见性、符号化、选中要素与编辑历史的Zustand Store | R:code:web/src/shared/api/endpoints.ts | A:useTempLayersStore,SelectedTempFeature | S:-

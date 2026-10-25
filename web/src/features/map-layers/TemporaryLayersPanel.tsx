@@ -998,16 +998,23 @@ function ImportLayerModal({
                     ) : (
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <span style={{ fontWeight: 600, fontSize: 13 }}>{item.name}</span>
-                        <Tooltip title="编辑图层名称与归属地块">
-                          <Button
-                            type="text"
-                            size="small"
-                            icon={<EditOutlined style={{ fontSize: 11, color: "var(--glass-muted, #94a3b8)" }} />}
-                            style={{ width: 20, height: 20, padding: 0 }}
-                            onClick={() => handleStartRename(item)}
-                          />
-                        </Tooltip>
-                        <Tag color="cyan" style={{ fontSize: 10, margin: 0 }}>{item.category || "通用"}</Tag>
+                        {!item.layer_id.startsWith("inv__") && (
+                          <Tooltip title="编辑图层名称与归属地块">
+                            <Button
+                              type="text"
+                              size="small"
+                              icon={<EditOutlined style={{ fontSize: 11, color: "var(--glass-muted, #94a3b8)" }} />}
+                              style={{ width: 20, height: 20, padding: 0 }}
+                              onClick={() => handleStartRename(item)}
+                            />
+                          </Tooltip>
+                        )}
+                        <Tag
+                          color={item.category === "入侵种检测库" ? "magenta" : "cyan"}
+                          style={{ fontSize: 10, margin: 0 }}
+                        >
+                          {item.category || "通用"}
+                        </Tag>
                       </div>
                     )}
                     <div

@@ -9,6 +9,7 @@ from .. import paths
 _CORE_TABLES = (
     "blackboard_notes",
     "review_sessions",
+    "invasion_patches",
     "tree_observations",
     "tree_individuals",
     "runs",
@@ -131,6 +132,8 @@ DDL: tuple[str, ...] = (
         inference_status           TEXT NOT NULL DEFAULT 'pending'
             CHECK (inference_status IN ('pending', 'inferred')),
         active_run_id               TEXT REFERENCES runs(run_id) ON DELETE SET NULL,
+        note                       TEXT NOT NULL DEFAULT '',
+        tag                        TEXT NOT NULL DEFAULT '[]',
         created_at                 TEXT NOT NULL,
         updated_at                 TEXT NOT NULL,
         PRIMARY KEY (tiff_id, phase_id)
@@ -210,6 +213,23 @@ DDL: tuple[str, ...] = (
         FOREIGN KEY (tiff_id, phase_id) REFERENCES tiffs(tiff_id, phase_id) ON DELETE SET NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS invasion_patches (
+        patch_uid          TEXT PRIMARY KEY,
+        run_id             TEXT REFERENCES runs(run_id) ON DELETE CASCADE,
+        tract_phase_pk     TEXT NOT NULL REFERENCES tract_phases(tract_phase_pk) ON DELETE CASCADE,
+        tiff_id            TEXT,
+        phase_id           TEXT,
+        species            TEXT NOT NULL DEFAULT '互花米草',
+        confidence         REAL NOT NULL DEFAULT 1.0,
+        area_m2            REAL NOT NULL DEFAULT 0.0,
+        perimeter_m        REAL NOT NULL DEFAULT 0.0,
+        shape_index        REAL NOT NULL DEFAULT 1.0,
+        polygon_geom       TEXT NOT NULL,
+        created_at         TEXT NOT NULL,
+        FOREIGN KEY (tiff_id, phase_id) REFERENCES tiffs(tiff_id, phase_id) ON DELETE SET NULL
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_tracts_region ON tracts(region_id)",
     "CREATE INDEX IF NOT EXISTS idx_tract_phases_tract ON tract_phases(tract_pk, phase_id)",
     "CREATE INDEX IF NOT EXISTS idx_tiffs_tract_phase ON tiffs(tract_phase_pk)",
@@ -217,6 +237,9 @@ DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_obs_run ON tree_observations(run_id)",
     "CREATE INDEX IF NOT EXISTS idx_obs_tract_phase ON tree_observations(tract_phase_pk)",
     "CREATE INDEX IF NOT EXISTS idx_obs_individual ON tree_observations(individual_id)",
+    "CREATE INDEX IF NOT EXISTS idx_invasion_patches_run ON invasion_patches(run_id)",
+    "CREATE INDEX IF NOT EXISTS idx_invasion_patches_tract_phase ON invasion_patches(tract_phase_pk)",
+    "CREATE INDEX IF NOT EXISTS idx_invasion_patches_tiff ON invasion_patches(tiff_id, phase_id)",
     "CREATE INDEX IF NOT EXISTS idx_review_sessions_tiff ON review_sessions(phase_id, tiff_id, status)",
 )
 
@@ -362,11 +385,23 @@ def _backfill_missing_observation_geo_metrics(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_custom_vector_layers(conn: sqlite3.Connection) -> None:
-    if not _table_exists(conn, "custom_vector_layers"):
-        return
-    cols = _table_columns(conn, "custom_vector_layers")
-    if "tract_id" not in cols:
-        conn.execute("ALTER TABLE custom_vector_layers ADD COLUMN tract_id TEXT")
+    if _table_exists(conn, "custom_vector_layers"):
+        cols = _table_columns(conn, "custom_vector_layers")
+        if "tract_id" not in cols:
+            conn.execute("ALTER TABLE custom_vector_layers ADD COLUMN tract_id TEXT")
+    if _table_exists(conn, "tiffs"):
+        tiff_cols = _table_columns(conn, "tiffs")
+        if "note" not in tiff_cols:
+            conn.execute("ALTER TABLE tiffs ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+        if "tag" not in tiff_cols:
+            conn.execute("ALTER TABLE tiffs ADD COLUMN tag TEXT NOT NULL DEFAULT '[]'")
+    if _table_exists(conn, "invasion_patches"):
+        patch_cols = _table_columns(conn, "invasion_patches")
+        if "patch_id" in patch_cols or "management_status" in patch_cols:
+            conn.execute("DROP TABLE invasion_patches")
+            for stmt in DDL:
+                if "CREATE TABLE IF NOT EXISTS invasion_patches" in stmt or "idx_invasion_patches" in stmt:
+                    conn.execute(stmt)
 
 
 def init_db(url: str | None = None) -> Path:

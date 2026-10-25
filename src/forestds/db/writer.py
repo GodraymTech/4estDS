@@ -706,6 +706,10 @@ def relocate_tiff(
         (target_phase_id, new_tract_phase_pk, phase_id, tiff_id),
     )
     conn.execute(
+        "UPDATE invasion_patches SET phase_id=?, tract_phase_pk=? WHERE phase_id=? AND tiff_id=?",
+        (target_phase_id, new_tract_phase_pk, phase_id, tiff_id),
+    )
+    conn.execute(
         "UPDATE tiffs SET phase_id=?, tract_phase_pk=?, updated_at=? WHERE phase_id=? AND tiff_id=?",
         (target_phase_id, new_tract_phase_pk, now, phase_id, tiff_id),
     )
@@ -985,13 +989,47 @@ def parse_point(wkt: str | None) -> tuple[float, float] | None:
         return None
 
 
+def ensure_tiff_tags(
+    conn: sqlite3.Connection,
+    phase_id: str | None,
+    tiff_id: str | None,
+    tags_to_add: list[str],
+) -> list[str]:
+    """确保指定 TIFF 的 tag JSON 数组包含给定的标签列表（去重保序）。"""
+    if not phase_id or not tiff_id or not tags_to_add:
+        return []
+    row = conn.execute(
+        "SELECT tag FROM tiffs WHERE phase_id=? AND tiff_id=?",
+        (phase_id, tiff_id),
+    ).fetchone()
+    if not row:
+        return []
+    raw_tag = row["tag"] if hasattr(row, "keys") else row[0]
+    existing = _loads(raw_tag, [])
+    if not isinstance(existing, list):
+        existing = []
+    merged: list[str] = [str(t).strip() for t in existing if str(t).strip()]
+    changed = False
+    for t in tags_to_add:
+        clean_t = str(t).strip()
+        if clean_t and clean_t not in merged:
+            merged.append(clean_t)
+            changed = True
+    if changed:
+        conn.execute(
+            "UPDATE tiffs SET tag=?, updated_at=? WHERE phase_id=? AND tiff_id=?",
+            (_dump(merged), _now(), phase_id, tiff_id),
+        )
+    return merged
+
+
 def promote_run(run_id: str, *, url: str | None = None) -> None:
     """原子发布一个成功 run，设置其 TIFF 的正式结果事实源。"""
     conn = _connect(url)
     conn.row_factory = sqlite3.Row
     try:
         run_row = conn.execute(
-            "SELECT status, phase_id, tiff_id FROM runs WHERE run_id=?",
+            "SELECT status, phase_id, tiff_id, model_arch, params_json FROM runs WHERE run_id=?",
             (run_id,),
         ).fetchone()
         if not run_row:
@@ -1004,11 +1042,42 @@ def promote_run(run_id: str, *, url: str | None = None) -> None:
         if not phase_id or not tiff_id:
             raise ValueError(f"无法确定推理任务 {run_id} 关联的 TIFF。")
 
-        now = _now()
-        updated = conn.execute(
-            "UPDATE tiffs SET active_run_id=?, updated_at=? WHERE phase_id=? AND tiff_id=?",
-            (run_id, now, phase_id, tiff_id),
+        params_str = str(run_row["params_json"] or "")
+        is_invasion_run = (
+            run_row["model_arch"] == "spartina_seg"
+            or '"task_type":"invasion"' in params_str.replace(" ", "")
+            or bool(
+                conn.execute(
+                    "SELECT 1 FROM invasion_patches WHERE run_id=? LIMIT 1",
+                    (run_id,),
+                ).fetchone()
+            )
         )
+
+        now = _now()
+        if is_invasion_run:
+            # 若该 TIFF 已有单木观测 active_run_id，则保留单木 active_run_id 防止覆盖单木结果
+            has_tree_obs = conn.execute(
+                "SELECT 1 FROM tiffs tf JOIN tree_observations o ON o.run_id=tf.active_run_id "
+                "WHERE tf.phase_id=? AND tf.tiff_id=? LIMIT 1",
+                (phase_id, tiff_id),
+            ).fetchone()
+            if has_tree_obs:
+                updated = conn.execute(
+                    "UPDATE tiffs SET updated_at=? WHERE phase_id=? AND tiff_id=?",
+                    (now, phase_id, tiff_id),
+                )
+            else:
+                updated = conn.execute(
+                    "UPDATE tiffs SET active_run_id=?, updated_at=? WHERE phase_id=? AND tiff_id=?",
+                    (run_id, now, phase_id, tiff_id),
+                )
+            ensure_tiff_tags(conn, phase_id, tiff_id, ["入侵种"])
+        else:
+            updated = conn.execute(
+                "UPDATE tiffs SET active_run_id=?, updated_at=? WHERE phase_id=? AND tiff_id=?",
+                (run_id, now, phase_id, tiff_id),
+            )
         if updated.rowcount != 1:
             raise ValueError(f"推理任务 {run_id} 关联的 TIFF 不存在: {phase_id}/{tiff_id}")
         conn.commit()
@@ -1186,3 +1255,377 @@ def update_tract_geom_from_tiffs(conn: sqlite3.Connection, tract_pk: str) -> Non
             "UPDATE tracts SET boundary_geom=?, boundary_geom_cent=?, updated_at=? WHERE tract_pk=?",
             (boundary_geom, boundary_geom_cent, now, tract_pk),
         )
+
+
+def normalize_invasion_tract_id(tract_id: str | None, image_path: str | None = None) -> str:
+    """解析地块名称（不再强制拼接'入侵种_'前缀，统一通过 tiffs.tag 管理）。"""
+    base = (tract_id or "").strip()
+    if not base and image_path:
+        base = default_tract_id(image_path).strip()
+    if not base:
+        base = f"tract_{uuid.uuid4().hex[:5]}"
+    return base
+
+
+def write_invasion_patches(
+    tract_id: str,
+    run_id: str,
+    patches: list[Any],
+    *,
+    url: str | None = None,
+    slice_size: int | None = None,
+    image_path: str | None = None,
+    phase_id: str | None = None,
+    tiff_id: str | None = None,
+) -> int:
+    """将一次入侵检测 Run 的斑块结果写入精简后的 invasion_patches 表，并为 TIFF 追加 '入侵种' 标签。返回写入条数。"""
+    now = _now()
+    conn = _connect(url)
+    n = 0
+    try:
+        tract_phase_pk, resolved_phase_id, resolved_tiff_id = _resolve_context(
+            conn, tract_id, phase_id=phase_id, image_path=image_path, tiff_id=tiff_id
+        )
+        _ensure_run_exists(conn, run_id, task_type="infer")
+        conn.execute(
+            "UPDATE runs SET tract_phase_pk=?, tiff_id=COALESCE(tiff_id, ?), phase_id=?, slice_size=COALESCE(slice_size, ?) WHERE run_id=?",
+            (tract_phase_pk, resolved_tiff_id, resolved_phase_id, slice_size, run_id),
+        )
+        if resolved_tiff_id and resolved_phase_id:
+            conn.execute(
+                "DELETE FROM invasion_patches WHERE (tiff_id=? AND phase_id=?) OR run_id=?",
+                (resolved_tiff_id, resolved_phase_id, run_id),
+            )
+        else:
+            conn.execute("DELETE FROM invasion_patches WHERE run_id=?", (run_id,))
+
+        for idx, p in enumerate(patches, start=1):
+            patch_uid = f"inv_{run_id}_{idx:04d}_{uuid.uuid4().hex[:6]}"
+            species = getattr(p, "species", None) or "互花米草 (Spartina alterniflora)"
+            confidence = float(getattr(p, "confidence", 1.0) or 1.0)
+            area_m2 = float(getattr(p, "area_m2", 0.0) or 0.0)
+            perimeter_m = float(getattr(p, "perimeter_m", 0.0) or 0.0)
+            shape_index = float(getattr(p, "shape_index", 1.0) or 1.0)
+            polygon_wgs84 = getattr(p, "polygon_wgs84", None)
+            if polygon_wgs84 is None and getattr(p, "polygon_geo", None) is not None:
+                from shapely.geometry import mapping
+                polygon_wgs84 = mapping(p.polygon_geo)
+            if not polygon_wgs84:
+                continue
+
+            conn.execute(
+                "INSERT INTO invasion_patches "
+                "(patch_uid, run_id, tract_phase_pk, tiff_id, phase_id, species, confidence, "
+                " area_m2, perimeter_m, shape_index, polygon_geom, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    patch_uid,
+                    run_id,
+                    tract_phase_pk,
+                    resolved_tiff_id,
+                    resolved_phase_id,
+                    species,
+                    confidence,
+                    area_m2,
+                    perimeter_m,
+                    shape_index,
+                    _dump(polygon_wgs84),
+                    now,
+                ),
+            )
+            n += 1
+
+        if resolved_tiff_id:
+            conn.execute(
+                "UPDATE tiffs SET inference_status='inferred', updated_at=? WHERE tiff_id=? AND phase_id=?",
+                (now, resolved_tiff_id, resolved_phase_id),
+            )
+            ensure_tiff_tags(conn, resolved_phase_id, resolved_tiff_id, ["入侵种"])
+        conn.commit()
+    finally:
+        conn.close()
+    log.info("写「invasion_patches」表: 本轮入侵斑块 {} 个 -> run_id={}", n, run_id)
+    return n
+
+
+def count_invasion_patches(run_id: str, *, url: str | None = None) -> int:
+    conn = _connect(url)
+    try:
+        row = conn.execute("SELECT COUNT(*) FROM invasion_patches WHERE run_id=?", (run_id,)).fetchone()
+        return int(row[0]) if row else 0
+    finally:
+        conn.close()
+
+
+def update_invasion_patch_status(
+    patch_uid: str,
+    *,
+    management_status: str | None = None,
+    species: str | None = None,
+    notes: str | None = None,
+    url: str | None = None,
+) -> dict[str, Any] | None:
+    """更新单条入侵斑块的物种名称并返回记录。"""
+    conn = _connect(url)
+    try:
+        row = conn.execute(
+            "SELECT * FROM invasion_patches WHERE patch_uid=?",
+            (patch_uid,),
+        ).fetchone()
+        if not row:
+            return None
+        new_species = (species or row["species"]).strip()
+        conn.execute(
+            "UPDATE invasion_patches SET species=? WHERE patch_uid=?",
+            (new_species, patch_uid),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM invasion_patches WHERE patch_uid=?", (patch_uid,)).fetchone()
+        if not updated:
+            return None
+        d = dict(updated)
+        if management_status:
+            d["management_status"] = management_status
+        if notes is not None:
+            d["notes"] = notes
+        return d
+    finally:
+        conn.close()
+
+
+def save_invasion_patches_collection(
+    *,
+    tract_phase_pk: str,
+    features: list[dict[str, Any]],
+    run_id: str | None = None,
+    tiff_id: str | None = None,
+    default_species: str = "互花米草 (Spartina alterniflora)",
+    mode: str = "replace",
+    url: str | None = None,
+) -> dict[str, Any]:
+    """保存工作台交互编辑或外部导入的入侵种矢量斑块集合（自动重算椭球测地面积、周长与形状指数）。"""
+    from shapely.geometry import mapping, shape
+    from ..invasion.segmenter import calculate_polygon_metrics, polygonal
+
+    now = _now()
+    conn = _connect(url)
+    try:
+        tp_row = conn.execute(
+            "SELECT tract_phase_pk, tract_pk, tract_id, phase_id FROM tract_phases WHERE tract_phase_pk=?",
+            (tract_phase_pk,),
+        ).fetchone()
+        if not tp_row:
+            raise ValueError(f"地块时相不存在: {tract_phase_pk}")
+
+        phase_id = tp_row["phase_id"]
+        tract_pk = tp_row["tract_pk"]
+
+        # 解析目标 tiff_id 与 run_id
+        resolved_tiff_id = tiff_id
+        resolved_run_id = run_id
+        if not resolved_tiff_id:
+            tiff_row = conn.execute(
+                "SELECT tiff_id, active_run_id FROM tiffs WHERE tract_phase_pk=? ORDER BY updated_at DESC LIMIT 1",
+                (tract_phase_pk,),
+            ).fetchone()
+            if tiff_row:
+                resolved_tiff_id = tiff_row["tiff_id"]
+                if not resolved_run_id:
+                    resolved_run_id = tiff_row["active_run_id"]
+
+        if not resolved_run_id:
+            # 查找最近的关联入侵 run 或创建一个入侵记录 run
+            latest_run = conn.execute(
+                "SELECT run_id FROM runs WHERE tract_phase_pk=? AND model_arch='spartina_seg' ORDER BY created_at DESC LIMIT 1",
+                (tract_phase_pk,),
+            ).fetchone()
+            if latest_run:
+                resolved_run_id = latest_run["run_id"]
+            else:
+                resolved_run_id = _hash(f"inv_edit|{tract_phase_pk}|{now}", 6)
+                conn.execute(
+                    "INSERT OR IGNORE INTO runs "
+                    "(run_id, tract_phase_pk, tiff_id, phase_id, task_type, model_arch, status, started_at, ended_at, duration_s, created_at, params_json, metrics_json) "
+                    "VALUES (?, ?, ?, ?, 'infer', 'spartina_seg', 'succeeded', ?, ?, 0.1, ?, ?, ?)",
+                    (
+                        resolved_run_id,
+                        tract_phase_pk,
+                        resolved_tiff_id,
+                        phase_id,
+                        now,
+                        now,
+                        now,
+                        _dump({"task_type": "invasion", "source": "workbench_save"}),
+                        _dump({"task_type": "invasion"}),
+                    ),
+                )
+                if resolved_tiff_id:
+                    conn.execute(
+                        "UPDATE tiffs SET active_run_id=COALESCE(active_run_id, ?), inference_status='inferred', updated_at=? WHERE tiff_id=? AND phase_id=?",
+                        (resolved_run_id, now, resolved_tiff_id, phase_id),
+                    )
+
+        if resolved_tiff_id:
+            ensure_tiff_tags(conn, phase_id, resolved_tiff_id, ["入侵种"])
+
+        if mode == "replace":
+            if resolved_tiff_id:
+                conn.execute(
+                    "DELETE FROM invasion_patches WHERE tract_phase_pk=? AND (tiff_id=? OR tiff_id IS NULL)",
+                    (tract_phase_pk, resolved_tiff_id),
+                )
+            elif resolved_run_id:
+                conn.execute(
+                    "DELETE FROM invasion_patches WHERE tract_phase_pk=? AND (run_id=? OR run_id IS NULL)",
+                    (tract_phase_pk, resolved_run_id),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM invasion_patches WHERE tract_phase_pk=?",
+                    (tract_phase_pk,),
+                )
+
+        existing_cnt_row = conn.execute(
+            "SELECT COUNT(*) FROM invasion_patches WHERE tract_phase_pk=?",
+            (tract_phase_pk,),
+        ).fetchone()
+        base_idx = int(existing_cnt_row[0]) if (existing_cnt_row and mode != "replace") else 0
+
+        prepared: list[dict[str, Any]] = []
+        min_lng, min_lat = float("inf"), float("inf")
+        max_lng, max_lat = float("-inf"), float("-inf")
+
+        for raw_feat in features:
+            geom_raw = raw_feat.get("geometry")
+            if not geom_raw:
+                continue
+            try:
+                geom_obj = polygonal(shape(geom_raw))
+            except Exception:
+                continue
+            if geom_obj is None or geom_obj.is_empty:
+                continue
+
+            area_m2, perimeter_m, shape_index = calculate_polygon_metrics(geom_obj, "EPSG:4326")
+            if area_m2 <= 0.01:
+                continue
+            b_minx, b_miny, b_maxx, b_maxy = geom_obj.bounds
+            min_lng = min(min_lng, float(b_minx))
+            min_lat = min(min_lat, float(b_miny))
+            max_lng = max(max_lng, float(b_maxx))
+            max_lat = max(max_lat, float(b_maxy))
+
+            props = dict(raw_feat.get("properties") or {})
+            species_val = str(
+                props.get("species")
+                or props.get("Species")
+                or props.get("SPECIES")
+                or default_species
+            ).strip()
+            conf_raw = props.get("confidence", props.get("conf", 1.0))
+            try:
+                conf_val = float(conf_raw) if conf_raw is not None else 1.0
+            except (TypeError, ValueError):
+                conf_val = 1.0
+            patch_uid = str(props.get("patch_uid") or "")
+
+            prepared.append(
+                {
+                    "patch_uid": patch_uid,
+                    "species": species_val,
+                    "confidence": round(conf_val, 4),
+                    "area_m2": round(area_m2, 2),
+                    "area_hm2": round(area_m2 / 10000.0, 6),
+                    "perimeter_m": round(perimeter_m, 2),
+                    "shape_index": round(shape_index, 3),
+                    "polygon_geom": mapping(geom_obj),
+                }
+            )
+
+        prepared.sort(key=lambda item: item["area_m2"], reverse=True)
+        total_area_hm2 = 0.0
+        for idx, item in enumerate(prepared, start=base_idx + 1):
+            p_uid = item["patch_uid"]
+            if not p_uid or mode == "append":
+                p_uid = f"inv_{resolved_run_id}_{idx:04d}_{uuid.uuid4().hex[:6]}"
+            total_area_hm2 += item["area_hm2"]
+            conn.execute(
+                "INSERT OR REPLACE INTO invasion_patches "
+                "(patch_uid, run_id, tract_phase_pk, tiff_id, phase_id, species, confidence, "
+                " area_m2, perimeter_m, shape_index, polygon_geom, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    p_uid,
+                    resolved_run_id,
+                    tract_phase_pk,
+                    resolved_tiff_id,
+                    phase_id,
+                    item["species"],
+                    item["confidence"],
+                    item["area_m2"],
+                    item["perimeter_m"],
+                    item["shape_index"],
+                    _dump(item["polygon_geom"]),
+                    now,
+                ),
+            )
+
+        # 若该地块尚无 TIFF 边界（纯矢量入库），则使用斑块外接矩形更新地块边界与有效面积
+        tract_row = conn.execute(
+            "SELECT boundary_geom, effective_area_hm2 FROM tracts WHERE tract_pk=?",
+            (tract_pk,),
+        ).fetchone()
+        if tract_row and not tract_row["boundary_geom"] and min_lng < max_lng and min_lat < max_lat:
+            pad = 0.0005
+            coords = [
+                (min_lng - pad, min_lat - pad),
+                (max_lng + pad, min_lat - pad),
+                (max_lng + pad, max_lat + pad),
+                (min_lng - pad, max_lat + pad),
+            ]
+            b_wkt = _wkt_polygon(coords)
+            c_wkt = _wkt_point((min_lng + max_lng) / 2.0, (min_lat + max_lat) / 2.0)
+            est_area_m2 = _geo_area_from_wgs84(coords) or (total_area_hm2 * 10000.0 * 1.5)
+            est_hm2 = round(max(est_area_m2 / 10000.0, total_area_hm2), 4)
+            conn.execute(
+                "UPDATE tracts SET boundary_geom=?, boundary_geom_cent=?, effective_geom=COALESCE(effective_geom, ?), "
+                "effective_area_hm2=COALESCE(effective_area_hm2, ?), updated_at=? WHERE tract_pk=?",
+                (b_wkt, c_wkt, b_wkt, est_hm2, now, tract_pk),
+            )
+            conn.execute(
+                "UPDATE tract_phases SET area_hm2=COALESCE(NULLIF(area_hm2, 0.0), ?), updated_at=? WHERE tract_phase_pk=?",
+                (est_hm2, now, tract_phase_pk),
+            )
+
+        # 同步更新关联 Run 的 metrics_json
+        if resolved_run_id:
+            all_stats = conn.execute(
+                "SELECT COUNT(*) as cnt, COALESCE(SUM(area_m2) / 10000.0, 0.0) as sum_hm2 FROM invasion_patches WHERE tract_phase_pk=?",
+                (tract_phase_pk,),
+            ).fetchone()
+            patch_cnt = int(all_stats["cnt"]) if all_stats else len(prepared)
+            sum_hm2 = round(float(all_stats["sum_hm2"]), 6) if all_stats else round(total_area_hm2, 6)
+            run_m_row = conn.execute("SELECT metrics_json FROM runs WHERE run_id=?", (resolved_run_id,)).fetchone()
+            existing_m = _loads(run_m_row[0] if run_m_row else None, {})
+            existing_m.update(
+                {
+                    "task_type": "invasion",
+                    "invasion_patch_count": patch_cnt,
+                    "invasion_total_area_hm2": sum_hm2,
+                }
+            )
+            conn.execute(
+                "UPDATE runs SET metrics_json=? WHERE run_id=?",
+                (_dump(existing_m), resolved_run_id),
+            )
+
+        conn.commit()
+        return {
+            "tract_phase_pk": tract_phase_pk,
+            "run_id": resolved_run_id,
+            "saved_count": len(prepared),
+            "total_area_hm2": round(total_area_hm2, 6),
+        }
+    finally:
+        conn.close()
+

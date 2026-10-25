@@ -59,11 +59,17 @@ class InferenceRequest(BaseModel):
 
     image_path: str = Field(..., description="输入影像本地路径 (TIFF/PNG/JPG)")
     arch: Optional[str] = Field(None, description="模型架构，默认读配置 detect.arch")
-    task_type: Optional[str] = Field("fast", description="任务类型: fast (红树速检) | fine (树种精检)")
+    task_type: Optional[str] = Field("fast", description="任务类型: fast (红树速检) | fine (树种精检) | invasion (入侵检测)")
     phase_id: Optional[str] = Field(None, description="地块时相 YYYYMMDD")
     tract_id: Optional[str] = Field(None, description="地块 ID")
     tile_size: Optional[int] = Field(None, ge=1, description="手动切片边长，缺省自适应")
+    tile_levels: Optional[int] = Field(None, ge=1, le=4, description="入侵检测多尺度层数 (1~4，默认 3)")
+    tile_sizes: Optional[str] = Field(None, description="入侵检测自定义尺度列表 (逗号分隔，如 2048,4096,8192)")
     overlap_rate: Optional[float] = Field(None, ge=0.0, le=0.5, description="重叠率 0~0.5")
+    min_area_m2: Optional[float] = Field(None, ge=0.0, description="入侵检测最小有效图斑面积 (m²)")
+    invasion_species: Optional[str] = Field(None, description="入侵种目标物种标识")
+    conf_threshold: Optional[float] = Field(None, ge=0.0, le=1.0, description="模型置信度阈值")
+    model_input_size: Optional[int] = Field(None, ge=64, description="模型输入尺寸 (像素)")
     chm: Optional[str] = Field(None, description="CHM 栅格路径")
     dsm: Optional[str] = Field(None, description="DSM 地表高程路径")
     dem: Optional[str] = Field(None, description="DEM 裸地高程路径")
@@ -86,7 +92,13 @@ class InferenceRequest(BaseModel):
             "tract_id": self.tract_id,
             "tiff_id": self.tiff_id,
             "tile_size": self.tile_size,
+            "tile_levels": self.tile_levels,
+            "tile_sizes": self.tile_sizes,
             "overlap_rate": self.overlap_rate,
+            "min_area_m2": self.min_area_m2,
+            "invasion_species": self.invasion_species,
+            "conf_threshold": self.conf_threshold,
+            "model_input_size": self.model_input_size,
             "chm": self.chm,
             "dsm": self.dsm,
             "dem": self.dem,
