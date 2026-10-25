@@ -48,3 +48,5 @@ web/src-tauri/gen/
 .tokensave/
 logs/
 .worktrees/
+frontend/node_modules/
+frontend/.vite/

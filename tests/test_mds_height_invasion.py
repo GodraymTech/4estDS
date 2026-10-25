@@ -89,7 +89,9 @@ def test_gis_export():
         csv_file = export_tree_observations(obs, tmp_p / "test_trees.csv", export_format="csv")
         assert csv_file.exists()
 
-        geojson_file = export_tree_observations(obs, tmp_p / "test_trees.geojson", export_format="geojson")
+        geojson_file = export_tree_observations(
+            obs, tmp_p / "test_trees.geojson", crs_wkt="EPSG:32649", export_format="geojson",
+        )
         assert geojson_file.exists()
 
 
@@ -183,7 +185,8 @@ def test_spartina_segmenter_with_geotiff():
 def test_multiscale_plan_skips_equivalent_small_image_windows():
     from mds_height_invasion.invasion.segmenter import SpartinaSegmenter, resolve_tile_sizes
 
-    assert resolve_tile_sizes(tile_levels=3) == (2048, 5096, 10192)
+    assert resolve_tile_sizes(tile_levels=4) == (2048, 4096, 8192, 16384)
+    assert resolve_tile_sizes(tile_levels=3) == (2048, 4096, 8192)
     assert resolve_tile_sizes(tile_sizes=[64, 128, 64]) == (64, 128)
 
     segmenter = SpartinaSegmenter(weights_path=None, tile_sizes=[64, 128, 512])

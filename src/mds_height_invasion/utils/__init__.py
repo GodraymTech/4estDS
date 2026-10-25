@@ -3,7 +3,8 @@ from .geo_calc import (
     compute_pixel_resolution,
     calculate_polygon_metrics,
     pixel_box_to_geo_polygon,
-    METERS_PER_DEGREE_LAT,
+    to_metric_geometry,
+    local_metric_crs,
 )
 from .raster_io import (
     RasterMetadata,
@@ -15,7 +16,8 @@ __all__ = [
     "compute_pixel_resolution",
     "calculate_polygon_metrics",
     "pixel_box_to_geo_polygon",
-    "METERS_PER_DEGREE_LAT",
+    "to_metric_geometry",
+    "local_metric_crs",
     "RasterMetadata",
     "read_raster_metadata",
     "compute_exg_index",

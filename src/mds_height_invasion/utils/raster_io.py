@@ -12,8 +12,9 @@ import rasterio
 from rasterio.crs import CRS
 from rasterio.transform import Affine
 from rasterio.windows import Window
+from shapely.geometry import box
 
-from .geo_calc import compute_pixel_resolution
+from .geo_calc import calculate_polygon_metrics, compute_pixel_resolution
 
 
 @dataclass
@@ -49,8 +50,9 @@ def read_raster_metadata(image_path: str | Path) -> RasterMetadata:
         nodata = src.nodata
 
         gsd_x, gsd_y, px_area = compute_pixel_resolution(transform, crs, w, h)
-        coverage_hm2 = (w * h * px_area) / 10000.0
-        is_geo = crs.is_geographic if crs else False
+        footprint = box(*src.bounds)
+        coverage_hm2 = calculate_polygon_metrics(footprint, crs)[0] / 10000.0
+        is_geo = crs.is_geographic
 
     return RasterMetadata(
         path=img_p,

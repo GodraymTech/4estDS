@@ -24,6 +24,14 @@ from shapely.geometry import MultiPolygon, Polygon, box, mapping, shape
 from shapely.strtree import STRtree
 from shapely.validation import make_valid
 
+from ..analysis.spatial import (
+    clip_invasion_patches,
+    compute_valid_area_hm2,
+    polygonal,
+    raster_data_footprint,
+    resolve_analysis_extent,
+    save_analysis_extent,
+)
 from ..contracts import InvasionPatch
 from ..export.gis import export_invasion_patches
 from ..log import get_logger
@@ -32,7 +40,7 @@ from ..utils.raster_io import compute_exg_index, read_raster_metadata
 
 log = get_logger("spartina_seg")
 
-DEFAULT_TILE_SIZES: tuple[int, ...] = (2048, 5096, 10192)
+DEFAULT_TILE_SIZES: tuple[int, ...] = (2048, 4096, 8192, 16384)
 MAX_TILE_LEVELS = 8  # provenance 掩膜以 uint8 位图记录来源层级。
 MASK_BLOCK_SIZE = 512
 MORPHOLOGY_KERNEL_SIZE = 5
@@ -122,6 +130,7 @@ class SpartinaSegmenter:
         tile_levels: Optional[int] = None,
         tile_sizes: Optional[Sequence[int]] = None,
         model_input_size: int = 1024,
+        area_crs: Optional[str] = None,
     ):
         if not 0.0 <= float(overlap_rate) < 1.0:
             raise ValueError(f"切片重叠率必须位于 [0, 1)，当前为 {overlap_rate}")
@@ -141,6 +150,7 @@ class SpartinaSegmenter:
         self.device = device
         self.enable_morphology = enable_morphology
         self.model_input_size = int(model_input_size)
+        self.area_crs = area_crs
         self._model = None
         self.last_artifacts: Optional[SegmentationArtifacts] = None
 
@@ -399,7 +409,9 @@ class SpartinaSegmenter:
                 raw_geometry = self._polygonal(raw_geometry)
                 if raw_geometry is None:
                     continue
-                area_m2, perimeter_m, shape_index = calculate_polygon_metrics(raw_geometry, meta.crs)
+                area_m2, perimeter_m, shape_index = calculate_polygon_metrics(
+                    raw_geometry, meta.crs, area_crs=self.area_crs,
+                )
                 if area_m2 < self.min_patch_area_m2:
                     continue
 
@@ -453,15 +465,43 @@ class SpartinaSegmenter:
         image_path: str | Path,
         output_dir: str | Path,
         export_format: str = "shp",
+        aoi: Optional[str | Path] = None,
+        exclude_mask: Optional[str | Path] = None,
+        valid_mask: Optional[str | Path] = None,
     ) -> List[InvasionPatch]:
         """执行一次多层级分割任务，返回最终融合后的斑块。"""
         image = Path(image_path)
         output = Path(output_dir)
         output.mkdir(parents=True, exist_ok=True)
         meta = read_raster_metadata(image)
+        with rasterio.open(image) as source:
+            requested_extent = resolve_analysis_extent(
+                bounds=source.bounds, crs=meta.crs, aoi=aoi,
+                exclude_mask=exclude_mask, valid_mask=valid_mask,
+            )
+        footprint = raster_data_footprint(image, target_crs=meta.crs)
+        analysis_extent = polygonal(requested_extent.intersection(footprint))
+        if analysis_extent is None:
+            raise ValueError("AOI 与影像有效观测区没有交集")
+        extent_path = save_analysis_extent(analysis_extent, meta.crs, output / "analysis_extent.geojson")
+        valid_area_hm2 = compute_valid_area_hm2(
+            image, requested_extent, meta.crs, area_crs=self.area_crs,
+        )
         levels, skipped_levels = self.build_inference_plan(meta.width, meta.height)
+        levels = [
+            InferenceLevel(
+                level.index,
+                level.tile_size,
+                tuple(
+                    window for window in level.windows
+                    if box(*window_bounds(Window(window[0], window[1], window[2] - window[0], window[3] - window[1]), meta.transform)).intersects(analysis_extent)
+                ),
+            )
+            for level in levels
+        ]
+        levels = [level for level in levels if level.windows]
         if not levels:
-            raise RuntimeError("没有可执行的推理层级")
+            raise RuntimeError("分析范围内没有可执行的推理层级")
 
         log.info(
             "开始互花米草多层级解译: 输入='{}' 尺寸={}x{} GSD={:.3f}m 覆盖面积={:.2f}hm² 层级={} 模型输入={}px",
@@ -527,6 +567,10 @@ class SpartinaSegmenter:
                     level_masks.append((level, processed_mask_path))
                     all_evidence.extend(evidence)
                     level_patches = self._vectorize_mask(processed_mask_path, meta, source_levels=str(level.index), evidence=evidence)
+                    level_patches = clip_invasion_patches(
+                        level_patches, analysis_extent, meta.crs,
+                        min_area_m2=self.min_patch_area_m2, area_crs=self.area_crs,
+                    )
                     saved_level_path = export_invasion_patches(
                         level_patches, output / f"{image.stem}_spartina_level_{level.index}",
                         crs_wkt=crs_wkt, export_format=export_format,
@@ -549,6 +593,10 @@ class SpartinaSegmenter:
 
             t_final = time.perf_counter()
             final_patches = self._vectorize_mask(final_mask_path, meta, evidence=all_evidence)
+            final_patches = clip_invasion_patches(
+                final_patches, analysis_extent, meta.crs,
+                min_area_m2=self.min_patch_area_m2, area_crs=self.area_crs,
+            )
             timings["final_vectorize"] = time.perf_counter() - t_final
 
             t_levels = time.perf_counter()
@@ -563,11 +611,15 @@ class SpartinaSegmenter:
         timings["total"] = time.perf_counter() - t_task
 
         total_area_hm2 = sum(item.area_hm2 for item in final_patches)
-        ratio = total_area_hm2 / max(meta.coverage_area_hm2, 1e-5) * 100.0
+        ratio = total_area_hm2 / max(valid_area_hm2, 1e-9) * 100.0
         manifest_path = output / f"{image.stem}_spartina_manifest.json"
         manifest = {
             "image": str(image),
             "image_size_px": [meta.width, meta.height],
+            "analysis_extent": str(extent_path),
+            "coverage_area_hm2": round(meta.coverage_area_hm2, 6),
+            "valid_area_hm2": round(valid_area_hm2, 6),
+            "area_crs": self.area_crs,
             "model_input_size": self.model_input_size,
             "overlap_rate": self.overlap_rate,
             "configured_tile_sizes": list(self.tile_sizes),

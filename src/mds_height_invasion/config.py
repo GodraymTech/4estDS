@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 
 class DetectionConfig(BaseModel):
-    weights: Optional[str] = ".4estDS/models/m07-yolo26x-7d20f-det-2cls-e152_baseM15.pt"
+    weights: Optional[str] = ".4estDS/models/m07-yolo26x-7d20f-det-2cls-e152_baseTrain15.pt"
     conf_threshold: float = 0.25
     iou_threshold: float = 0.60
     model_input: int = 1024

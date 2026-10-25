@@ -26,13 +26,13 @@ class EcologicalReportRenderer:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-        total_area_hm2 = sum((s.coverage_area_hm2 or 0.0) for s in summaries)
+        total_area_hm2 = sum((s.valid_area_hm2 or s.coverage_area_hm2 or 0.0) for s in summaries)
         total_trees = sum(s.tree_count for s in summaries)
         total_invasion_patches = sum(s.invasion_patch_count for s in summaries)
         total_invasion_area_hm2 = sum(s.invasion_total_area_hm2 for s in summaries)
 
-        # 作业状态标记
-        processing_status = "✅ 批处理作业全部成功完成" if len(summaries) > 0 else "⚠️ 无有效解译数据"
+        # 报告只承诺已成功汇入的成果数量，不推断失败任务状态。
+        processing_status = f"✅ 已汇入 {len(summaries)} 景有效成果" if len(summaries) > 0 else "⚠️ 无有效解译数据"
 
         # 生态健康度等级评估
         if total_area_hm2 > 0:
@@ -52,7 +52,8 @@ class EcologicalReportRenderer:
         # 分景明细表
         table_rows = []
         for s in summaries:
-            area_str = f"{s.coverage_area_hm2:.2f}" if s.coverage_area_hm2 else "-"
+            display_area = s.valid_area_hm2 or s.coverage_area_hm2
+            area_str = f"{display_area:.2f}" if display_area else "-"
             density_str = f"{s.tree_density_per_hm2:.1f}" if s.tree_density_per_hm2 else "-"
             crown_mean = s.tree_crown_summary.get("avg_crown_area_m2")
             crown_str = f"{crown_mean:.2f}" if crown_mean is not None else "-"
@@ -92,7 +93,7 @@ class EcologicalReportRenderer:
 
 ## 二、 分景解译与生长监测明细表
 
-| 影像名称 | 覆盖面积 (hm²) | 红树株数 (株) | 种植密度 (株/hm²) | 平均冠幅 (m²) | 林冠覆盖率 | 米草斑块 (个) | 米草面积 (hm²) | 入侵比例 | 处理耗时 |
+| 影像名称 | 有效分析面积 (hm²) | 红树株数 (株) | 种植密度 (株/hm²) | 平均冠幅 (m²) | 林冠覆盖率 | 米草斑块 (个) | 米草面积 (hm²) | 入侵比例 | 处理耗时 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 {table_content}
 

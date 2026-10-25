@@ -11,9 +11,18 @@ from pathlib import Path
 from typing import Dict, List, Optional
 import numpy as np
 import rasterio
-from rasterio.transform import xy
-from shapely.geometry import box as shapely_box
 
+from ..analysis.quality import run_qc
+from ..analysis.results import create_run_manifest, save_run_manifest
+from ..analysis.spatial import (
+    clip_tree_observations,
+    compute_valid_area_hm2,
+    polygonal,
+    raster_data_footprint,
+    resolve_analysis_extent,
+    save_analysis_extent,
+    window_intersects_extent,
+)
 from ..config import MhiAppConfig
 from ..contracts import DetectionBox, RunSummary, TreeObservation
 from ..core.crown import TreeCrownEstimator
@@ -40,6 +49,12 @@ def run_single_inference(
     export_format: str = "shp",
     draw_preview: bool = True,
     run_id: Optional[str] = None,
+    aoi: Optional[str | Path] = None,
+    exclude_mask: Optional[str | Path] = None,
+    valid_mask: Optional[str | Path] = None,
+    area_crs: Optional[str] = None,
+    run_qc_enabled: bool = True,
+    write_manifest: bool = True,
 ) -> RunSummary:
     """端到端执行单景正射影像的单木识别与冠幅量化."""
     t_start = time.time()
@@ -64,6 +79,20 @@ def run_single_inference(
     crs_wkt = crs.to_wkt() if crs else None
     gsd_m = meta.gsd_x_m
     coverage_hm2 = meta.coverage_area_hm2
+    with rasterio.open(img_file) as source:
+        requested_extent = resolve_analysis_extent(
+            bounds=source.bounds,
+            crs=crs,
+            aoi=aoi,
+            exclude_mask=exclude_mask,
+            valid_mask=valid_mask,
+        )
+    footprint = raster_data_footprint(img_file, target_crs=crs)
+    analysis_extent = polygonal(requested_extent.intersection(footprint))
+    if analysis_extent is None:
+        raise ValueError("AOI 与影像有效观测区没有交集")
+    extent_path = save_analysis_extent(analysis_extent, crs, out_dir / "analysis_extent.geojson")
+    valid_area_hm2 = compute_valid_area_hm2(img_file, requested_extent, crs, area_crs=area_crs)
 
     log.info(
         "影像规格: 分辨率={}x{} 波段数={} GSD={:.4f}m 覆盖面积={:.3f}hm² 坐标系={}",
@@ -83,7 +112,12 @@ def run_single_inference(
     t_size = tile_size or config.detection.tile_size
     o_rate = overlap_rate if overlap_rate is not None else config.detection.overlap_rate
     tiler = SlidingWindowTiler(tile_size=t_size, overlap_rate=o_rate)
-    windows = tiler.generate_windows(width, height)
+    windows = [
+        window for window in tiler.generate_windows(width, height)
+        if window_intersects_extent(window, transform, analysis_extent)
+    ]
+    if not windows:
+        raise ValueError("分析范围内没有可推理窗口")
     log.info("生成滑动推理窗口: 切片边长={}px 重叠率={:.1%} 总切片数={}", t_size, o_rate, len(windows))
 
     # 3. 流式分块推断与目标收集
@@ -124,14 +158,14 @@ def run_single_inference(
         crs=meta.crs,
         gsd_x_m=meta.gsd_x_m,
         gsd_y_m=meta.gsd_y_m,
-        total_survey_area_m2=coverage_hm2 * 10000.0 if coverage_hm2 else None,
+        total_survey_area_m2=valid_area_hm2 * 10000.0,
     )
 
     for idx, b in enumerate(merged_boxes):
-        tree_id = f"T_{idx+1:06d}"
-        species_counter[b.class_name] = species_counter.get(b.class_name, 0) + 1
-        obs = crown_estimator.estimate_observation(b, tree_id=tree_id, use_ellipse_approx=False)
-        observations.append(obs)
+        observations.append(crown_estimator.estimate_observation(b, tree_id=f"T_{idx+1:06d}", use_ellipse_approx=False))
+    observations = clip_tree_observations(observations, analysis_extent, crs, area_crs=area_crs)
+    for observation in observations:
+        species_counter[observation.class_name] = species_counter.get(observation.class_name, 0) + 1
 
     # 6. 单木冠幅与林冠覆盖度量化分析
     crown_areas = [
@@ -170,7 +204,7 @@ def run_single_inference(
     export_tree_observations(observations, output_path=csv_path, export_format="csv")
 
     elapsed = round(time.time() - t_start, 2)
-    density = round(len(observations) / max(0.001, coverage_hm2), 1) if coverage_hm2 else None
+    density = round(len(observations) / valid_area_hm2, 4) if valid_area_hm2 > 0 else None
 
     summary = RunSummary(
         image_name=img_file.name,
@@ -182,6 +216,9 @@ def run_single_inference(
         gsd_m=round(gsd_m, 4) if gsd_m else None,
         coverage_area_hm2=coverage_hm2,
         crs_wkt=crs_wkt,
+        valid_area_hm2=valid_area_hm2,
+        analysis_extent_path=str(extent_path),
+        area_crs=area_crs,
         tree_count=len(observations),
         tree_species_distribution=species_counter,
         tree_density_per_hm2=density,
@@ -189,6 +226,28 @@ def run_single_inference(
         vector_paths={"vector": str(saved_vec), "csv": str(csv_path)},
         elapsed_seconds=elapsed,
     )
+    if write_manifest:
+        manifest = create_run_manifest(
+            output_dir=out_dir,
+            operation="infer",
+            summary=summary,
+            config=config,
+            artifacts={"trees": [saved_vec], "tables": [csv_path]},
+            analysis_extent=extent_path,
+            processing={"config": config.model_dump(mode="json"), "weights": str(weights), "area_crs": area_crs},
+        )
+        save_run_manifest(out_dir, manifest)
+        if run_qc_enabled:
+            qc = run_qc(out_dir, full=False)
+            summary.qc_status = qc.status
+            manifest["summary"] = create_run_manifest(
+                output_dir=out_dir, operation="infer", summary=summary, config=config,
+            )["summary"]
+            manifest["qc"] = qc.to_dict()
+            manifest["status"] = "succeeded" if qc.is_valid else "failed"
+            save_run_manifest(out_dir, manifest)
+            if not qc.is_valid:
+                raise RuntimeError(f"单木成果 QC 未通过: {qc.report_path}")
 
     log.info("========== [任务完成] 单木识别与冠幅量化耗时: {:.2f}s ==========", elapsed)
     return summary

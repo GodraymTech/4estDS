@@ -16,6 +16,7 @@ from shapely.geometry import Polygon
 from shapely.geometry import box as shapely_box
 
 from mds_height_invasion.contracts import DetectionBox, TreeObservation
+from mds_height_invasion.utils.geo_calc import calculate_polygon_metrics, to_metric_geometry
 
 
 class TreeCrownEstimator:
@@ -71,17 +72,13 @@ class TreeCrownEstimator:
         center_y = (min_y + max_y) / 2.0
         crown_geom = shapely_box(min_x, min_y, max_x, max_y)
 
-        # 基于物理 GSD 计算冠幅长轴宽度与纵向长度 (米)
-        width_px = max(box.xmax - box.xmin, 1.0)
-        length_px = max(box.ymax - box.ymin, 1.0)
-        crown_width_m = width_px * self.gsd_x_m
-        crown_length_m = length_px * self.gsd_y_m
-
-        # 冠幅水平投影面积 (m^2)
+        metric_crown = to_metric_geometry(crown_geom, self.crs)
+        min_mx, min_my, max_mx, max_my = metric_crown.bounds
+        crown_width_m = max_mx - min_mx
+        crown_length_m = max_my - min_my
+        crown_area_m2, _, _ = calculate_polygon_metrics(crown_geom, self.crs)
         if use_ellipse_approx:
-            crown_area_m2 = (math.pi / 4.0) * crown_width_m * crown_length_m
-        else:
-            crown_area_m2 = crown_width_m * crown_length_m
+            crown_area_m2 *= math.pi / 4.0
 
         return TreeObservation(
             tree_id=tree_id,

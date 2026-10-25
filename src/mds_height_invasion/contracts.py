@@ -77,6 +77,10 @@ class RunSummary:
     gsd_m: Optional[float]
     coverage_area_hm2: Optional[float]
     crs_wkt: Optional[str]
+    valid_area_hm2: Optional[float] = None
+    analysis_extent_path: Optional[str] = None
+    area_crs: Optional[str] = None
+    qc_status: Optional[str] = None
 
     # 单木监测统计
     tree_count: int = 0

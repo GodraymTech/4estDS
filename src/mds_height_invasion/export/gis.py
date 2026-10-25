@@ -58,8 +58,9 @@ def export_tree_observations(
         log.info("单木属性表导出成功: '{}' ({} 条记录)", target, len(df))
         return target
 
-    # GeoDataFrame 导出
-    gdf = gpd.GeoDataFrame(records, geometry=geometries, crs=crs_wkt or "EPSG:4326")
+    if not crs_wkt:
+        raise ValueError("空间矢量导出需要明确的 CRS")
+    gdf = gpd.GeoDataFrame(records, geometry=geometries, crs=crs_wkt)
 
     if fmt in ("shp", "shapefile"):
         target = out_file.with_suffix(".shp")
@@ -68,8 +69,7 @@ def export_tree_observations(
         target = out_file.with_suffix(".geojson")
         gdf.to_file(target, driver="GeoJSON", encoding="utf-8")
     else:
-        target = out_file.with_suffix(".shp")
-        gdf.to_file(target, driver="ESRI Shapefile", encoding="utf-8")
+        raise ValueError(f"不支持的单木导出格式: {export_format}")
 
     log.info("单木空间矢量图层导出成功: '{}' ({} 株)", target, len(gdf))
     return target
@@ -107,15 +107,19 @@ def export_invasion_patches(
         records.append(record)
         geometries.append(p.polygon_geo)
 
-    gdf = gpd.GeoDataFrame(records, geometry=geometries, crs=crs_wkt or "EPSG:4326")
+    if not crs_wkt:
+        raise ValueError("空间矢量导出需要明确的 CRS")
+    gdf = gpd.GeoDataFrame(records, geometry=geometries, crs=crs_wkt)
 
     fmt = export_format.lower().strip()
     if fmt in ("geojson", "json"):
         target = out_file.with_suffix(".geojson")
         gdf.to_file(target, driver="GeoJSON", encoding="utf-8")
-    else:
+    elif fmt in ("shp", "shapefile"):
         target = out_file.with_suffix(".shp")
         gdf.to_file(target, driver="ESRI Shapefile", encoding="utf-8")
+    else:
+        raise ValueError(f"不支持的入侵斑块导出格式: {export_format}")
 
     log.info("入侵种连片斑块矢量导出成功: '{}' ({} 个斑块)", target, len(gdf))
     return target

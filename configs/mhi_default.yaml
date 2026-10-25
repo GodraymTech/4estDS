@@ -9,7 +9,7 @@ system:
 # 红树林单木目标检测配置
 detection:
   # 优先复用微调权重，支持绝对路径或相对于项目根目录的路径
-  weights: ".4estDS/models/m07-yolo26x-7d20f-det-2cls-e152_baseM15.pt"
+  weights: ".4estDS/models/m07-yolo26x-7d20f-det-2cls-e152_baseTrain15.pt"
   conf_threshold: 0.25
   iou_threshold: 0.60
   model_input: 1024
@@ -21,7 +21,7 @@ detection:
 invasion:
   weights: ".4estDS/models/m08-spartina-yolo26l-seg.pt" # 互花米草专用微调 SOTA 分割权重
   tile_size: 2048            # 旧版单尺度兼容参数；使用 tile_levels/tile_sizes 时忽略
-  tile_levels: 1             # 1=[2048]；2=[2048,5096]；3=[2048,5096,10192]
+  tile_levels: 1             # 1=[2048]；2=[2048,4096]；3=[2048,4096,8192]；4=[2048,4096,8192,16384]
   tile_sizes: null           # 可覆盖为任意尺度列表，例如 [2048,4096,8192]
   model_input_size: 1024     # 每个上下文窗口统一缩放后的 YOLO 输入尺寸
   overlap_rate: 0.15

@@ -1,16 +1,12 @@
-"""mds-HI 核心命令行交互体系 (mhi-cli).
-
-系统化支撑：
-1. infer: 单木高精度识别、冠幅形态与林冠覆盖度量化；
-2. batch: 海量遥感大图高通量批处理与综合解译报告生成；
-3. invasion: 互花米草等外来入侵种连片面状斑块自动分割与面积统计；
-4. assess: 单景遥感综合生态体检 (单木 + 冠幅 + 互花米草)；
-5. info: 环境软硬件自检与算力状态巡检.
-"""
+"""mds-HI 命令行接口：生产解译、预检、变化、统计、质检、评估与交付。"""
 from __future__ import annotations
 
+import json
 import os
 import sys
+from dataclasses import asdict
+from pathlib import Path
+from typing import Optional
 
 # 针对 Linux / WSL2 环境下 PyTorch CUDA 13 与 Python 3.12 虚拟内存碎片问题进行自动守护
 if sys.platform.startswith("linux") and os.environ.get("PYTHONMALLOC") != "malloc":
@@ -20,13 +16,12 @@ if sys.platform.startswith("linux") and os.environ.get("PYTHONMALLOC") != "mallo
     except Exception:
         pass
 
-from pathlib import Path
-from typing import Optional
 import typer
 from rich.console import Console
 from rich.table import Table
 
 from . import __system_name__, __system_short__, __version__
+from .analysis.results import read_json, write_json
 from .config import load_config
 from .log import get_logger, setup_logger
 
@@ -40,29 +35,29 @@ console = Console()
 log = get_logger("cli")
 
 
-def _invasion_scale_options(
-    cfg,
-    *,
-    tile_levels: Optional[int],
-    tile_sizes: Optional[str],
-    tile_size: Optional[int],
-    model_input_size: Optional[int],
-    overlap: Optional[float],
-) -> dict:
-    """统一解析 invasion / batch / assess 的多层级命令行参数。
+def _emit(payload: dict, json_output: bool) -> None:
+    if json_output:
+        console.print_json(json.dumps(payload, ensure_ascii=False, default=str))
 
-    返回值始终携带规范化后的显式尺度列表，校验失败以标准用法错误抛出。
-    """
+
+def _fail(message: str, json_output: bool = False) -> None:
+    if json_output:
+        _emit({"status": "error", "message": message}, True)
+    else:
+        console.print(f"[bold red]❌ {message}[/bold red]")
+    raise typer.Exit(1)
+
+
+def _invasion_scale_options(cfg, *, tile_levels, tile_sizes, tile_size, model_input_size, overlap) -> dict:
     explicit = sum(value is not None for value in (tile_levels, tile_sizes, tile_size))
     if explicit > 1:
         raise typer.BadParameter("--tile-levels、--tile-sizes、--tile-size 三者只能指定一个")
-
     if tile_sizes is not None:
         try:
             parsed_sizes = [int(value.strip()) for value in tile_sizes.split(",") if value.strip()]
         except ValueError as exc:
-            raise typer.BadParameter("--tile-sizes 必须是逗号分隔的正整数，例如 2048,4096,8192") from exc
-        selection: dict = {"tile_sizes": parsed_sizes}
+            raise typer.BadParameter("--tile-sizes 必须是逗号分隔的正整数") from exc
+        selection = {"tile_sizes": parsed_sizes}
     elif tile_size is not None:
         selection = {"tile_size": tile_size}
     elif tile_levels is not None:
@@ -71,14 +66,11 @@ def _invasion_scale_options(
         selection = {"tile_sizes": cfg.invasion.tile_sizes}
     else:
         selection = {"tile_levels": cfg.invasion.tile_levels}
-
     from .invasion.segmenter import resolve_tile_sizes
-
     try:
         resolved_sizes = resolve_tile_sizes(**selection)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
-
     return {
         "tile_sizes": list(resolved_sizes),
         "model_input_size": model_input_size if model_input_size is not None else cfg.invasion.model_input_size,
@@ -86,302 +78,481 @@ def _invasion_scale_options(
     }
 
 
+def _parse_floats(value: str | None) -> list[float] | None:
+    if value is None:
+        return None
+    try:
+        return [float(item.strip()) for item in value.split(",") if item.strip()]
+    except ValueError as exc:
+        raise typer.BadParameter("参数必须是逗号分隔的数值列表") from exc
+
+
+@app.command(name="inspect", help="影像、模型与作业资源预检")
+def inspect(
+    image: str = typer.Argument(..., help="待检查的 GeoTIFF 影像"),
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="预检报告输出目录"),
+    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="待检查的模型权重"),
+    full: bool = typer.Option(False, "--full", help="执行全图 NoData 精确扫描"),
+    max_nodata: float = typer.Option(0.90, "--max-nodata", help="NoData 警告阈值"),
+    strict: bool = typer.Option(False, "--strict", help="将 WARNING 也视为失败"),
+    json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
+):
+    from .pipeline.preflight import inspect_image
+    report = inspect_image(image, weights_path=weights, output_dir=output or None, full=full, max_nodata_ratio=max_nodata)
+    payload = report.to_dict()
+    if output:
+        destination = Path(output)
+        destination.mkdir(parents=True, exist_ok=True)
+        write_json(destination / "inspect_report.json", payload)
+        lines = [f"# 影像预检报告: {Path(image).name}", "", f"- 状态: {'通过' if report.is_valid else '失败'}", f"- 扫描模式: {report.scan_mode}", f"- 覆盖面积: {report.coverage_area_hm2:.4f} hm²", f"- 有效面积估算: {report.valid_area_hm2:.4f} hm²", "", "## 问题"]
+        lines.extend(f"- **{item.severity}** [{item.component}] {item.message}" for item in report.issues)
+        (destination / "inspect_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if json_output:
+        _emit(payload, True)
+    else:
+        table = Table(title="影像与资源预检")
+        table.add_column("检查项", style="cyan")
+        table.add_column("结果")
+        table.add_row("状态", "通过" if report.is_valid else "失败")
+        table.add_row("扫描模式", "全图" if report.scan_mode == "full" else "采样估算")
+        table.add_row("影像尺寸", f"{report.width}x{report.height}")
+        table.add_row("CRS/GSD", f"{report.crs_wkt or '-'} / {report.gsd_x:.4f}m")
+        table.add_row("覆盖面积", f"{report.coverage_area_hm2:.4f} hm²")
+        table.add_row("有效面积估算", f"{report.valid_area_hm2:.4f} hm²")
+        table.add_row("NoData/黑边比例", f"{report.nodata_ratio:.2%} / {report.black_ratio:.2%}")
+        console.print(table)
+        for item in report.issues:
+            console.print(f"[{'red' if item.severity == 'ERROR' else 'yellow'}]{item.severity}[/] [{item.component}] {item.message}")
+    if not report.is_valid or (strict and report.issues):
+        raise typer.Exit(1)
+
+
 @app.command(name="infer", help="单景影像红树林单木高精度识别与冠幅形态量化")
 def infer(
     image: str = typer.Argument(..., help="待解译的正射遥感影像路径 (GeoTIFF 格式)"),
     output: str = typer.Option("outputs/infer", "--output", "-o", help="成果文件输出目录"),
     weights: Optional[str] = typer.Option(None, "--weights", "-w", help="目标检测模型权重路径 (.pt)"),
-    conf: Optional[float] = typer.Option(None, "--conf", help="检测置信度阈值 (默认 0.25)"),
-    iou: Optional[float] = typer.Option(None, "--iou", help="跨切片 NMS IoU 阈值 (默认 0.60)"),
-    tile_size: Optional[int] = typer.Option(None, "--tile-size", "-s", help="大图切片尺寸 (默认 1024)"),
-    overlap: Optional[float] = typer.Option(None, "--overlap", "-r", help="切片重叠率 (默认 0.20)"),
-    # 输出格式
-    export_format: str = typer.Option("shp", "--export-format", "-f", help="矢量导出格式: shp / geojson / csv"),
+    conf: Optional[float] = typer.Option(None, "--conf", help="检测置信度阈值"),
+    iou: Optional[float] = typer.Option(None, "--iou", help="跨切片 NMS IoU 阈值"),
+    tile_size: Optional[int] = typer.Option(None, "--tile-size", "-s", help="大图切片尺寸"),
+    overlap: Optional[float] = typer.Option(None, "--overlap", "-r", help="切片重叠率"),
+    export_format: str = typer.Option("shp", "--export-format", "-f", help="矢量格式: shp / geojson / csv"),
+    aoi: Optional[str] = typer.Option(None, "--aoi", help="分析范围矢量 (GPKG/GeoJSON/SHP)"),
+    exclude_mask: Optional[str] = typer.Option(None, "--exclude-mask", help="排除区矢量"),
+    valid_mask: Optional[str] = typer.Option(None, "--valid-mask", help="有效观测区矢量"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="面积/距离统一投影 CRS"),
+    no_qc: bool = typer.Option(False, "--no-qc", help="跳过成果基础 QC"),
     config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
-    log_level: str = typer.Option("INFO", "--log-level", help="日志等级 (DEBUG / INFO / WARNING)"),
+    log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+    json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
 ):
     run_id = setup_logger(log_level=log_level)
     cfg = load_config(config_file)
-
     from .pipeline.infer import run_single_inference
     try:
         summary = run_single_inference(
-            image_path=image,
-            output_dir=output,
-            config=cfg,
-            weights_path=weights,
-            conf_threshold=conf,
-            iou_threshold=iou,
-            tile_size=tile_size,
-            overlap_rate=overlap,
-            export_format=export_format,
-            run_id=run_id,
+            image_path=image, output_dir=output, config=cfg,
+            weights_path=weights, conf_threshold=conf, iou_threshold=iou,
+            tile_size=tile_size, overlap_rate=overlap, export_format=export_format,
+            run_id=run_id, aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask,
+            area_crs=area_crs, run_qc_enabled=not no_qc,
         )
-
-        console.print("\n[bold green]✅ 单木识别与冠幅量化成功完成！[/bold green]")
-        table = Table(title=f"解译成果摘要 (作业ID: {summary.run_id})")
-        table.add_column("统计指标", style="cyan")
-        table.add_column("数值", style="magenta")
-        table.add_row("影像名称", summary.image_name)
-        table.add_row("覆盖物理面积", f"{summary.coverage_area_hm2 or 0:.3f} hm²")
-        table.add_row("检出植株总数", f"{summary.tree_count:,} 株")
-        table.add_row("平均种植密度", f"{summary.tree_density_per_hm2 or 0:.1f} 株/hm²")
-        if summary.tree_crown_summary:
-            table.add_row("平均冠幅面积", f"{summary.tree_crown_summary.get('avg_crown_area_m2', '-')} m²")
+        if json_output:
+            _emit(asdict(summary), True)
+        else:
+            console.print("\n[bold green]✅ 单木识别与冠幅量化成功完成！[/bold green]")
+            table = Table(title=f"解译成果摘要 (作业ID: {summary.run_id})")
+            table.add_column("统计指标", style="cyan")
+            table.add_column("数值", style="magenta")
+            table.add_row("影像名称", summary.image_name)
+            table.add_row("有效分析面积", f"{summary.valid_area_hm2 or 0:.4f} hm²")
+            table.add_row("检出植株总数", f"{summary.tree_count:,} 株")
+            table.add_row("平均种植密度", f"{summary.tree_density_per_hm2 or 0:.2f} 株/hm²")
             table.add_row("林冠覆盖率", f"{summary.tree_crown_summary.get('canopy_cover_percent', '-')} %")
-        table.add_row("成果矢量路径", summary.vector_paths.get("vector", "-"))
-        table.add_row("属性表路径", summary.vector_paths.get("csv", "-"))
-        table.add_row("全流程处理耗时", f"{summary.elapsed_seconds:.2f} 秒")
-        console.print(table)
-
-    except Exception as e:
-        log.exception("执行单木识别失败: {}", e)
-        console.print(f"[bold red]❌ 运行失败: {e}[/bold red]")
-        sys.exit(1)
+            table.add_row("成果矢量路径", summary.vector_paths.get("vector", "-"))
+            table.add_row("QC 状态", summary.qc_status or "skipped")
+            console.print(table)
+    except Exception as exc:
+        log.exception("执行单木识别失败: {}", exc)
+        _fail(f"运行失败: {exc}", json_output)
 
 
-@app.command(name="batch", help="海量遥感大图高通量批处理与综合解译报告生成")
+@app.command(name="batch", help="可恢复的海量遥感影像批处理")
 def batch(
     input_dir: str = typer.Argument(..., help="存放正射遥感影像的目录路径"),
     output: str = typer.Option("outputs/batch_run", "--output", "-o", help="批量成果输出总目录"),
-    check_invasion: bool = typer.Option(False, "--check-invasion/--no-invasion", help="是否联动执行互花米草外来入侵种大尺度斑块分割"),
-    invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="互花米草分割专用权重路径 (.pt)"),
-    invasion_tile_size: Optional[int] = typer.Option(None, "--invasion-tile-size", help="旧版单尺度入口；与多层级参数互斥"),
-    invasion_tile_levels: Optional[int] = typer.Option(None, "--invasion-tile-levels", help="层数：1=[2048]、2=加 5096、3=再加 10192"),
-    invasion_tile_sizes: Optional[str] = typer.Option(None, "--invasion-tile-sizes", help="自定义上下文尺度，例如 2048,4096,8192"),
-    invasion_model_input_size: Optional[int] = typer.Option(None, "--invasion-model-input-size", help="每个窗口统一缩放后的 YOLO 输入尺寸"),
-    invasion_overlap: Optional[float] = typer.Option(None, "--invasion-overlap", help="入侵种切片重叠率"),
-    glob: str = typer.Option("*.tif", "--glob", help="匹配文件通配符 (默认 *.tif)"),
-    generate_report: bool = typer.Option(True, "--generate-report/--no-report", help="是否自动生成实践总结报告"),
-    export_format: str = typer.Option("shp", "--export-format", "-f", help="导出矢量格式 (shp / geojson / csv)"),
+    check_invasion: bool = typer.Option(False, "--check-invasion/--no-invasion", help="联动互花米草分割"),
+    invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="米草分割权重"),
+    invasion_tile_size: Optional[int] = typer.Option(None, "--invasion-tile-size", help="单尺度入口，与多层级参数互斥"),
+    invasion_tile_levels: Optional[int] = typer.Option(None, "--invasion-tile-levels", help="分割层数"),
+    invasion_tile_sizes: Optional[str] = typer.Option(None, "--invasion-tile-sizes", help="自定义尺度列表"),
+    invasion_model_input_size: Optional[int] = typer.Option(None, "--invasion-model-input-size", help="模型输入尺寸"),
+    invasion_overlap: Optional[float] = typer.Option(None, "--invasion-overlap", help="分割重叠率"),
+    glob: str = typer.Option("*.tif", "--glob", help="匹配文件通配符"),
+    generate_report: bool = typer.Option(True, "--generate-report/--no-report", help="生成 Markdown 报告"),
+    export_format: str = typer.Option("shp", "--export-format", "-f", help="导出矢量格式"),
+    resume: bool = typer.Option(False, "--resume", help="跳过指纹一致的成功任务"),
+    retry_failed: bool = typer.Option(False, "--retry-failed", help="仅重试失败任务"),
+    force: bool = typer.Option(False, "--force", help="明确覆盖并重跑"),
+    no_qc: bool = typer.Option(False, "--no-qc", help="跳过每景基础 QC"),
+    aoi: Optional[str] = typer.Option(None, "--aoi", help="分析范围矢量"),
+    exclude_mask: Optional[str] = typer.Option(None, "--exclude-mask", help="排除区矢量"),
+    valid_mask: Optional[str] = typer.Option(None, "--valid-mask", help="有效观测区矢量"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="面积/距离统一投影 CRS"),
     config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
     log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+    json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
 ):
     run_id = setup_logger(log_level=log_level)
     cfg = load_config(config_file)
     invasion_scale_options = _invasion_scale_options(
-        cfg,
-        tile_levels=invasion_tile_levels,
-        tile_sizes=invasion_tile_sizes,
-        tile_size=invasion_tile_size,
-        model_input_size=invasion_model_input_size,
+        cfg, tile_levels=invasion_tile_levels, tile_sizes=invasion_tile_sizes,
+        tile_size=invasion_tile_size, model_input_size=invasion_model_input_size,
         overlap=invasion_overlap,
     )
-
     from .pipeline.batch import run_batch_inference
     try:
         summaries = run_batch_inference(
-            input_dir=input_dir,
-            output_dir=output,
-            config=cfg,
-            check_invasion=check_invasion,
-            invasion_weights=invasion_weights,
-            invasion_scale_options=invasion_scale_options,
-            file_glob=glob,
-            export_format=export_format,
-            generate_report=generate_report,
-            run_id=run_id,
+            input_dir=input_dir, output_dir=output, config=cfg,
+            check_invasion=check_invasion, invasion_weights=invasion_weights,
+            invasion_scale_options=invasion_scale_options, file_glob=glob,
+            export_format=export_format, generate_report=generate_report, run_id=run_id,
+            resume=resume, retry_failed=retry_failed, force=force, run_qc_enabled=not no_qc,
+            aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask, area_crs=area_crs,
         )
+        ledger = read_json(Path(output) / "batch.json")
+        failed = [task for task in ledger.get("tasks", []) if task.get("status") == "failed"]
+        payload = {
+            "batch_id": ledger.get("batch_id"),
+            "succeeded": len(summaries),
+            "failed": len(failed),
+            "failed_tasks": [{"image": task["name"], "error": task.get("error")} for task in failed],
+            "summaries": [asdict(summary) for summary in summaries],
+        }
+        if json_output:
+            _emit(payload, True)
+        else:
+            console.print(f"\n[bold green]✅ 批量任务结束：成功 {len(summaries)} 景，失败 {len(failed)} 景[/bold green]")
+            console.print(f"QC 状态: {', '.join(sorted({summary.qc_status or 'skipped' for summary in summaries})) or '-'}")
+            if failed:
+                console.print(f"[bold red]失败清单已写入: {Path(output) / 'batch.json'}[/bold red]")
+        if failed:
+            raise typer.Exit(1)
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        log.exception("执行批量处理失败: {}", exc)
+        _fail(f"批量运行失败: {exc}", json_output)
 
-        total_area = sum(s.coverage_area_hm2 or 0.0 for s in summaries)
-        total_trees = sum(s.tree_count for s in summaries)
-        total_inv_area = sum(s.invasion_total_area_hm2 for s in summaries)
 
-        console.print(f"\n[bold green]✅ 批量流水线执行完成！共处理 {len(summaries)} 景影像，累计覆盖面积: {total_area:.2f} hm²[/bold green]")
-        console.print(f"🌲 累计监测红树单木总株数: [bold cyan]{total_trees:,} 株[/bold cyan]")
-        if check_invasion:
-            console.print(f"🌿 累计识别互花米草入侵总面积: [bold red]{total_inv_area:.4f} hm²[/bold red]")
-        if generate_report:
-            console.print(f"📄 综合数据解译报告已生成: [cyan]{output}/红树林综合生长监测与入侵识别数据处理报告.md[/cyan]")
-
-
-    except Exception as e:
-        log.exception("执行批量处理流水线失败: {}", e)
-        console.print(f"[bold red]❌ 批量运行失败: {e}[/bold red]")
-        sys.exit(1)
-
-
-@app.command(name="assess", help="单景正射遥感综合生态核查 (单木感知 + 冠幅量化 + 入侵种识别一体化)")
-def assess(
-    image: str = typer.Argument(..., help="待评估正射遥感影像路径 (.tif)"),
-    output: str = typer.Option("outputs/assessment", "--output", "-o", help="综合成果输出目录"),
-    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="单木识别专用权重 (.pt)"),
-    invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="互花米草分割专用权重 (.pt)"),
-    tile_size: int = typer.Option(1024, "--tile-size", help="单木检测切片尺寸"),
-    invasion_tile_size: Optional[int] = typer.Option(None, "--invasion-tile-size", help="旧版单尺度入口；与多层级参数互斥"),
-    invasion_tile_levels: Optional[int] = typer.Option(None, "--invasion-tile-levels", help="层数：1=[2048]、2=加 5096、3=再加 10192"),
-    invasion_tile_sizes: Optional[str] = typer.Option(None, "--invasion-tile-sizes", help="自定义上下文尺度，例如 2048,4096,8192"),
-    invasion_model_input_size: Optional[int] = typer.Option(None, "--invasion-model-input-size", help="每个窗口统一缩放后的 YOLO 输入尺寸"),
-    invasion_overlap: Optional[float] = typer.Option(None, "--invasion-overlap", help="入侵种切片重叠率"),
-    export_format: str = typer.Option("shp", "--export-format", "-f", help="导出矢量格式 (shp / geojson)"),
-    config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
+@app.command(name="invasion", help="互花米草连片面状斑块自动识别与面积量化")
+def invasion(
+    image: str = typer.Argument(..., help="待检测正射影像路径"),
+    output: str = typer.Option("outputs/invasion", "--output", "-o", help="成果输出目录"),
+    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="分割权重"),
+    min_area: Optional[float] = typer.Option(None, "--min-area", help="最小斑块面积"),
+    conf: Optional[float] = typer.Option(None, "--conf", help="分割置信度"),
+    tile_levels: Optional[int] = typer.Option(None, "--tile-levels", help="分割层数"),
+    tile_sizes: Optional[str] = typer.Option(None, "--tile-sizes", help="自定义尺度列表"),
+    tile_size: Optional[int] = typer.Option(None, "--tile-size", "-s", help="单尺度入口"),
+    model_input_size: Optional[int] = typer.Option(None, "--model-input-size", help="模型输入尺寸"),
+    overlap: Optional[float] = typer.Option(None, "--overlap", "-r", help="分割重叠率"),
+    export_format: str = typer.Option("shp", "--export-format", "-f", help="矢量格式"),
+    aoi: Optional[str] = typer.Option(None, "--aoi", help="分析范围矢量"),
+    exclude_mask: Optional[str] = typer.Option(None, "--exclude-mask", help="排除区矢量"),
+    valid_mask: Optional[str] = typer.Option(None, "--valid-mask", help="有效观测区矢量"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积 CRS"),
+    no_qc: bool = typer.Option(False, "--no-qc", help="跳过基础 QC"),
+    config_file: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件"),
     log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     run_id = setup_logger(log_level=log_level)
     cfg = load_config(config_file)
-    invasion_scale_options = _invasion_scale_options(
-        cfg,
-        tile_levels=invasion_tile_levels,
-        tile_sizes=invasion_tile_sizes,
-        tile_size=invasion_tile_size,
-        model_input_size=invasion_model_input_size,
+    scale_options = _invasion_scale_options(
+        cfg, tile_levels=tile_levels, tile_sizes=tile_sizes, tile_size=tile_size,
+        model_input_size=model_input_size, overlap=overlap,
+    )
+    from .pipeline.invasion import run_invasion
+    try:
+        summary = run_invasion(
+            image, output, cfg, weights_path=weights, min_area_m2=min_area,
+            conf_threshold=conf, tile_sizes=scale_options["tile_sizes"],
+            model_input_size=scale_options["model_input_size"],
+            overlap_rate=scale_options["overlap_rate"], export_format=export_format,
+            run_id=run_id, aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask,
+            area_crs=area_crs, run_qc_enabled=not no_qc,
+        )
+        if json_output:
+            _emit(asdict(summary), True)
+        else:
+            console.print("\n[bold green]✅ 互花米草斑块解译完成[/bold green]")
+            console.print(f"斑块数: {summary.invasion_patch_count}，面积: {summary.invasion_total_area_hm2:.4f} hm²，有效区占比: {summary.invasion_ratio_percent:.2f}%")
+            console.print(f"成果: {summary.vector_paths.get('invasion_spartina')}；QC: {summary.qc_status}")
+    except Exception as exc:
+        log.exception("米草解译失败: {}", exc)
+        _fail(f"入侵种解译失败: {exc}")
+
+
+@app.command(name="assess", help="单景综合生态评估")
+def assess(
+    image: str = typer.Argument(..., help="待评估正射影像路径"),
+    output: str = typer.Option("outputs/assessment", "--output", "-o", help="成果目录"),
+    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="单木检测权重"),
+    invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="米草分割权重"),
+    tile_size: Optional[int] = typer.Option(None, "--tile-size", help="单木切片尺寸"),
+    invasion_tile_size: Optional[int] = typer.Option(None, "--invasion-tile-size", help="单尺度入口"),
+    invasion_tile_levels: Optional[int] = typer.Option(None, "--invasion-tile-levels", help="分割层数"),
+    invasion_tile_sizes: Optional[str] = typer.Option(None, "--invasion-tile-sizes", help="自定义尺度列表"),
+    invasion_model_input_size: Optional[int] = typer.Option(None, "--invasion-model-input-size", help="模型输入尺寸"),
+    invasion_overlap: Optional[float] = typer.Option(None, "--invasion-overlap", help="分割重叠率"),
+    export_format: str = typer.Option("shp", "--export-format", "-f", help="矢量格式"),
+    aoi: Optional[str] = typer.Option(None, "--aoi", help="分析范围矢量"),
+    exclude_mask: Optional[str] = typer.Option(None, "--exclude-mask", help="排除区矢量"),
+    valid_mask: Optional[str] = typer.Option(None, "--valid-mask", help="有效观测区矢量"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积 CRS"),
+    no_qc: bool = typer.Option(False, "--no-qc", help="跳过基础 QC"),
+    config_file: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件"),
+    log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    run_id = setup_logger(log_level=log_level)
+    cfg = load_config(config_file)
+    scale_options = _invasion_scale_options(
+        cfg, tile_levels=invasion_tile_levels, tile_sizes=invasion_tile_sizes,
+        tile_size=invasion_tile_size, model_input_size=invasion_model_input_size,
         overlap=invasion_overlap,
     )
-
-    from .pipeline.infer import run_single_inference
-    from .invasion.segmenter import SpartinaSegmenter
-    from .report.renderer import EcologicalReportRenderer
-
+    from .pipeline.assess import run_assessment
     try:
-        # 1. 运行单木识别与冠幅量化
-        summary = run_single_inference(
-            image_path=image,
-            output_dir=output,
-            config=cfg,
-            weights_path=weights,
-            tile_size=tile_size,
-            export_format=export_format,
-            run_id=run_id,
+        summary = run_assessment(
+            image, output, cfg, weights_path=weights, invasion_weights=invasion_weights,
+            tile_size=tile_size, invasion_scale_options=scale_options,
+            export_format=export_format, run_id=run_id, aoi=aoi,
+            exclude_mask=exclude_mask, valid_mask=valid_mask, area_crs=area_crs,
+            run_qc_enabled=not no_qc,
         )
-
-        # 2. 运行互花米草斑块分割
-        inv_w = invasion_weights or cfg.invasion.weights
-        segmenter = SpartinaSegmenter(
-            weights_path=inv_w,
-            min_patch_area_m2=cfg.invasion.min_patch_area_m2,
-            conf_threshold=cfg.invasion.conf_threshold,
-            **invasion_scale_options,
-        )
-        patches = segmenter.segment_image(
-            image_path=image,
-            output_dir=output,
-            export_format=export_format,
-        )
-
-        summary.invasion_patch_count = len(patches)
-        summary.invasion_total_area_hm2 = sum(p.area_hm2 for p in patches)
-        if summary.coverage_area_hm2 and summary.coverage_area_hm2 > 0:
-            summary.invasion_ratio_percent = round(
-                (summary.invasion_total_area_hm2 / summary.coverage_area_hm2) * 100.0, 2
-            )
-
-        # 3. 输出单景生态评估卡片与报告
-        rep_file = Path(output) / f"{Path(image).stem}_ecological_assessment.md"
-        EcologicalReportRenderer.render_markdown_report(
-            summaries=[summary],
-            report_file=rep_file,
-            total_elapsed_seconds=summary.elapsed_seconds,
-            title=f"样区生态健康与营造林综合评估报告 - {Path(image).stem}",
-        )
-
-        console.print(f"\n[bold green]✅ 单景综合生态核查完成！[/bold green]")
-        table = Table(title="样区综合生态体检报告")
-        table.add_column("核查维度", style="cyan")
-        table.add_column("解译指标", style="magenta")
-        table.add_column("评估结果", style="green")
-
-        table.add_row("正射影像规格", f"{summary.width_px}x{summary.height_px} px", f"GSD: {summary.gsd_m:.3f}m | 覆盖: {summary.coverage_area_hm2:.2f}hm²")
-        table.add_row("红树林单木感知", f"{summary.tree_count:,} 株", f"密度: {summary.tree_density_per_hm2 or '-'} 株/hm²")
-        crown_val = summary.tree_crown_summary.get('avg_crown_area_m2', '-')
-        cover_val = summary.tree_crown_summary.get('canopy_cover_percent', '-')
-        crown_str = f"均冠: {crown_val}m² | 覆盖: {cover_val}%" if summary.tree_crown_summary else "已量化"
-        table.add_row("冠幅与林冠覆盖", crown_str, "空间几何测算")
-        table.add_row("互花米草入侵种", f"{len(patches)} 个斑块", f"总面积: {summary.invasion_total_area_hm2:.4f} hm² ({summary.invasion_ratio_percent:.2f}%)")
-        console.print(table)
-        console.print(f"📄 综合评估报告已生成: [cyan]{rep_file}[/cyan]")
-
-    except Exception as e:
-        log.exception("综合生态核查失败: {}", e)
-        console.print(f"[bold red]❌ 评估失败: {e}[/bold red]")
-        sys.exit(1)
+        if json_output:
+            _emit(asdict(summary), True)
+        else:
+            console.print("\n[bold green]✅ 单景综合生态评估完成[/bold green]")
+            console.print(f"有效面积: {summary.valid_area_hm2 or 0:.4f} hm²；单木: {summary.tree_count:,} 株；米草: {summary.invasion_patch_count} 个斑块")
+            console.print(f"评估报告: {Path(output) / f'{Path(image).stem}_ecological_assessment.md'}；QC: {summary.qc_status}")
+    except Exception as exc:
+        log.exception("综合评估失败: {}", exc)
+        _fail(f"评估失败: {exc}", json_output)
 
 
-
-@app.command(name="invasion", help="互花米草 (外来入侵种) 连片面状斑块自动识别与面积量化")
-def invasion(
-    image: str = typer.Argument(..., help="待检测的外来入侵种正射影像路径 (.tif)"),
-    output: str = typer.Option("outputs/invasion", "--output", "-o", help="斑块矢量成果输出目录"),
-    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="专用 YOLO-Seg 分割权重 (.pt，默认读取配置)"),
-    min_area: Optional[float] = typer.Option(None, "--min-area", help="过滤离散微小噪点的最小斑块面积门限 (平方米)"),
-    conf: Optional[float] = typer.Option(None, "--conf", help="YOLO-Seg 置信度阈值"),
-    tile_levels: Optional[int] = typer.Option(None, "--tile-levels", help="层数：1=[2048]、2=加 5096、3=再加 10192"),
-    tile_sizes: Optional[str] = typer.Option(None, "--tile-sizes", help="自定义上下文尺度，例如 2048,4096,8192"),
-    tile_size: Optional[int] = typer.Option(None, "--tile-size", "-s", help="旧版单尺度入口；与多层级参数互斥"),
-    model_input_size: Optional[int] = typer.Option(None, "--model-input-size", help="每个窗口统一缩放后的 YOLO 输入尺寸"),
-    overlap: Optional[float] = typer.Option(None, "--overlap", "-r", help="切片重叠率"),
-    export_format: str = typer.Option("shp", "--export-format", "-f", help="斑块矢量图层格式 (shp / geojson)"),
-    config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
-    log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+@app.command(name="compare", help="两期单木与米草变化分析")
+def compare(
+    baseline: str = typer.Argument(..., help="基期运行目录或 GIS 矢量"),
+    current: str = typer.Argument(..., help="现期运行目录或 GIS 矢量"),
+    output: str = typer.Option(..., "--output", "-o", help="变化成果目录"),
+    max_distance: float = typer.Option(10.0, "--max-distance", help="实体匹配最大距离（米）"),
+    min_iou: float = typer.Option(0.05, "--min-iou", help="斑块匹配最小重叠率"),
+    area_tolerance: float = typer.Option(1.0, "--area-tolerance", help="稳定/扩张判定面积容差（m²）"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积与距离 CRS"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
-    setup_logger(log_level=log_level)
-    cfg = load_config(config_file)
-    from .invasion.segmenter import SpartinaSegmenter
-
-    invasion_scale_options = _invasion_scale_options(
-        cfg,
-        tile_levels=tile_levels,
-        tile_sizes=tile_sizes,
-        tile_size=tile_size,
-        model_input_size=model_input_size,
-        overlap=overlap,
-    )
-
+    from .analysis.compare import compare_results
     try:
-        segmenter = SpartinaSegmenter(
-            weights_path=weights or cfg.invasion.weights,
-            min_patch_area_m2=min_area if min_area is not None else cfg.invasion.min_patch_area_m2,
-            conf_threshold=conf if conf is not None else cfg.invasion.conf_threshold,
-            **invasion_scale_options,
+        result = compare_results(
+            baseline, current, output, max_distance_m=max_distance, min_iou=min_iou,
+            area_tolerance_m2=area_tolerance, area_crs=area_crs,
         )
-        patches = segmenter.segment_image(
-            image_path=image,
-            output_dir=output,
-            export_format=export_format,
+        if json_output:
+            _emit(result, True)
+        else:
+            console.print("[bold green]✅ 变化分析完成[/bold green]")
+            for kind, values in result["results"].items():
+                console.print(f"{kind}: {values['change_counts']}，基期/现期 {values['baseline_count']}/{values['current_count']}")
+            console.print(f"成果: {Path(output) / 'changes.gpkg'}")
+    except Exception as exc:
+        _fail(f"变化分析失败: {exc}")
+
+
+@app.command(name="summarize", help="按管理分区或网格汇总生态指标")
+def summarize(
+    source: str = typer.Argument(..., help="运行目录或 GIS 矢量成果"),
+    output: str = typer.Option(..., "--output", "-o", help="统计成果目录"),
+    zones: Optional[str] = typer.Option(None, "--zones", help="分区矢量（优先于网格）"),
+    zone_id: Optional[str] = typer.Option(None, "--zone-id", help="分区唯一字段"),
+    grid_size: Optional[float] = typer.Option(None, "--grid-size", help="规则网格边长（米）"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积 CRS"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    from .analysis.summarize import summarize_results
+    try:
+        result = summarize_results(
+            source, output, zones=zones, zone_id_field=zone_id,
+            grid_size_m=grid_size, area_crs=area_crs,
         )
-
-        total_m2 = sum(p.area_m2 for p in patches)
-        total_hm2 = sum(p.area_hm2 for p in patches)
-
-        console.print("\n[bold green]✅ 互花米草斑块解译与面积统计完成！[/bold green]")
-        table = Table(title="互花米草入侵监测摘要")
-        table.add_column("指标", style="cyan")
-        table.add_column("数值", style="magenta")
-        table.add_row("检出斑块多边形数", f"{len(patches)} 个")
-        table.add_row("总受灾面积 (平方米)", f"{total_m2:,.2f} m²")
-        table.add_row("总受灾面积 (公顷)", f"{total_hm2:,.4f} hm²")
-        artifacts = segmenter.last_artifacts
-        table.add_row("最终矢量路径", artifacts.final_vector_path if artifacts else "-")
-        table.add_row("分层成果", ", ".join(artifacts.level_vector_paths.values()) if artifacts else "-")
-        table.add_row("任务清单", artifacts.manifest_path if artifacts else "-")
-        console.print(table)
-
-    except Exception as e:
-        log.exception("互花米草解译失败: {}", e)
-        console.print(f"[bold red]❌ 入侵种解译失败: {e}[/bold red]")
-        sys.exit(1)
+        if json_output:
+            _emit(result, True)
+        else:
+            console.print(f"[bold green]✅ 分区统计完成：{result['zone_count']} 个分区[/bold green]")
+            console.print(f"成果: {Path(output) / 'zonal_statistics.gpkg'}")
+    except Exception as exc:
+        _fail(f"分区统计失败: {exc}", json_output)
 
 
-@app.command(name="info", help="查看系统运行环境、计算硬件状态与各算法模块版本")
+@app.command(name="qc", help="成果完整性、几何与统计一致性检查")
+def qc(
+    source: str = typer.Argument(..., help="运行目录或 GIS 矢量成果"),
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="QC 报告目录"),
+    confidence: float = typer.Option(0.25, "--confidence", help="低置信度复核阈值"),
+    max_tree_area: float = typer.Option(10000.0, "--max-tree-area", help="异常树冠面积上限（m²）"),
+    no_full: bool = typer.Option(False, "--no-full", help="只做基础检查，不生成复核图层"),
+    strict: bool = typer.Option(False, "--strict", help="将 WARNING 也视为失败"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    from .analysis.quality import run_qc
+    report = run_qc(
+        source, output, confidence_threshold=confidence,
+        max_tree_area_m2=max_tree_area, full=not no_full,
+    )
+    if json_output:
+        _emit(report.to_dict(), True)
+    else:
+        console.print(f"QC 状态: [bold]{report.status}[/bold]，报告: {report.report_path}")
+        for issue in report.issues:
+            console.print(f"[{'red' if issue.severity == 'ERROR' else 'yellow'}]{issue.severity}[/] [{issue.code}] {issue.message}")
+    if not report.is_valid or (strict and report.issues):
+        raise typer.Exit(1)
+
+
+@app.command(name="evaluate", help="基于人工真值的精度评估与阈值扫描")
+def evaluate(
+    predictions: str = typer.Argument(..., help="预测运行目录或 GIS 矢量"),
+    ground_truth: str = typer.Argument(..., help="人工真值矢量"),
+    output: str = typer.Option(..., "--output", "-o", help="评估成果目录"),
+    kind: str = typer.Option("trees", "--kind", help="评估类型: trees / invasion"),
+    confidence: float = typer.Option(0.0, "--confidence", help="置信度阈值"),
+    min_area: float = typer.Option(0.0, "--min-area", help="米草最小面积阈值"),
+    max_distance: float = typer.Option(10.0, "--max-distance", help="最大匹配距离（米）"),
+    min_iou: float = typer.Option(0.05, "--min-iou", help="最小匹配 IoU"),
+    confidence_sweep: Optional[str] = typer.Option(None, "--confidence-sweep", help="置信度扫描列表，如 0.1,0.25,0.5"),
+    area_sweep: Optional[str] = typer.Option(None, "--area-sweep", help="米草最小面积扫描列表"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积 CRS"),
+    min_precision: Optional[float] = typer.Option(None, "--min-precision", help="Precision 门禁"),
+    min_recall: Optional[float] = typer.Option(None, "--min-recall", help="Recall 门禁"),
+    min_f1: Optional[float] = typer.Option(None, "--min-f1", help="F1 门禁"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    from .analysis.evaluate import evaluate_results
+    try:
+        result = evaluate_results(
+            predictions, ground_truth, output, kind=kind, confidence_threshold=confidence,
+            min_area_m2=min_area, max_distance_m=max_distance, min_iou=min_iou,
+            confidence_sweep=_parse_floats(confidence_sweep),
+            min_area_sweep=_parse_floats(area_sweep), area_crs=area_crs,
+            min_precision=min_precision, min_recall=min_recall, min_f1=min_f1,
+        )
+        if json_output:
+            _emit(result, True)
+        else:
+            best = result["best"]
+            console.print(f"[bold green]✅ 精度评估完成[/bold green]：P={best['precision']:.4f} R={best['recall']:.4f} F1={best['f1']:.4f}")
+            console.print(f"推荐阈值: conf={best['confidence_threshold']}, min_area={best['min_area_m2']}")
+        if not result["quality_gate"]["passed"]:
+            raise typer.Exit(1)
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        _fail(f"精度评估失败: {exc}")
+
+
+@app.command(name="package", help="生成标准 GeoPackage 成果交付包")
+def package(
+    source: str = typer.Argument(..., help="运行目录或 GIS 矢量成果"),
+    output: str = typer.Option(..., "--output", "-o", help="必须为空的交付目录"),
+    create_zip: bool = typer.Option(False, "--zip", help="同时生成 ZIP 归档"),
+    no_qc: bool = typer.Option(False, "--no-qc", help="跳过交付前 QC（不推荐）"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    from .export.package import package_results
+    try:
+        result = package_results(source, output, create_zip=create_zip, run_quality_checks=not no_qc)
+        if json_output:
+            _emit(result, True)
+        else:
+            console.print(f"[bold green]✅ 交付包生成完成[/bold green]：{Path(output) / 'ecological_results.gpkg'}")
+            console.print(f"QC: {result['qc_status']}；文件数: {len(result['files'])}")
+    except Exception as exc:
+        _fail(f"成果打包失败: {exc}", json_output)
+
+
+@app.command(name="info", help="巡检运行环境，并给出项目作业的就绪度建议")
 def info():
-    import torch
-    import rasterio
+    from rich.panel import Panel
 
+    from .diagnostics import assess_environment, collect_environment
+
+    cfg = load_config()
+    snapshot = collect_environment(config=cfg)
+    assessment = assess_environment(snapshot)
     console.print(f"\n[bold green]{__system_name__} ({__system_short__})[/bold green]")
     console.print(f"系统版本: v{__version__}\n")
 
-    table = Table(title="系统计算环境巡检")
-    table.add_column("组件/依赖", style="cyan")
-    table.add_column("状态/版本", style="green")
-
-    table.add_row("Python 运行时", sys.version.split()[0])
-    table.add_row("PyTorch 版本", torch.__version__)
-    table.add_row("CUDA GPU 加速", f"可用: {torch.cuda.get_device_name(0)}" if torch.cuda.is_available() else "未启用 (使用 CPU)")
-    table.add_row("Rasterio / GDAL", f"{rasterio.__version__} (GDAL {rasterio.__gdal_version__})")
-    
-    import shapely
-    table.add_row("Shapely 几何引擎", f"可用 (v{shapely.__version__})")
-
+    table = Table(title="当前环境巡检")
+    table.add_column("检查项", style="cyan", no_wrap=True)
+    table.add_column("当前状态", style="green")
+    table.add_row("运行平台", f"{snapshot.platform} · Python {snapshot.python_version} · {snapshot.cpu_count} 核 CPU")
+    memory = "未知"
+    if snapshot.memory_total_gb is not None:
+        memory = f"{snapshot.memory_total_gb:.1f} GB"
+        if snapshot.memory_available_gb is not None:
+            memory += f"（可用 {snapshot.memory_available_gb:.1f} GB）"
+    table.add_row("系统内存", memory)
+    if snapshot.gpu_name:
+        table.add_row(
+            "GPU 加速",
+            f"{snapshot.gpu_name} · {snapshot.gpu_memory_gb:.1f} GB 显存 · CUDA {snapshot.cuda_version or '-'}",
+        )
+    else:
+        table.add_row("GPU 加速", "[yellow]未检测到可用 CUDA，使用 CPU[/yellow]")
+    table.add_row("工作磁盘", f"可用 {snapshot.disk_free_gb:.1f} GB / 共 {snapshot.disk_total_gb:.1f} GB")
+    table.add_row(
+        "核心算法链",
+        f"PyTorch {snapshot.dependencies['PyTorch']} · Ultralytics {snapshot.dependencies['Ultralytics']}",
+    )
+    table.add_row(
+        "栅格/GIS 引擎",
+        f"Rasterio {snapshot.dependencies['Rasterio']} · GDAL {snapshot.dependencies['GDAL']}",
+    )
+    table.add_row(
+        "矢量/几何栈",
+        f"GeoPandas {snapshot.dependencies['GeoPandas']} · Shapely {snapshot.dependencies['Shapely']}",
+    )
+    for model in snapshot.models:
+        display_path = Path(model.path).name if model.path else "未配置"
+        if model.exists:
+            value = f"✓ {model.size_mb:.1f} MB · {display_path}"
+        else:
+            value = f"[red]✗ 未找到[/red] · {display_path}"
+        table.add_row(model.label, value)
     console.print(table)
+
+    status_style = {
+        "ready": "bold green",
+        "ready_with_advice": "bold yellow",
+        "blocked": "bold red",
+    }[assessment.level]
+    status_icon = {"ready": "✓", "ready_with_advice": "!", "blocked": "×"}[assessment.level]
+    advice = Table.grid(padding=(0, 1))
+    advice.add_column()
+    advice.add_row(f"[{status_style}]{status_icon} {assessment.label}[/]")
+    for suggestion in assessment.suggestions:
+        advice.add_row(f"[dim]•[/dim] {suggestion}")
+    console.print(
+        Panel(
+            advice,
+            title="作业准备度",
+            border_style={"ready": "green", "ready_with_advice": "yellow", "blocked": "red"}[assessment.level],
+        )
+    )
+    if assessment.level == "blocked":
+        raise typer.Exit(1)
 
 
 def main():
