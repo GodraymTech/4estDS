@@ -47,8 +47,10 @@ def _match(name: str, module: str, text: str, exc: Optional[BaseException]) -> O
 
     if isinstance(exc, FileNotFoundError) or name == "FileNotFoundError":
         if "模型权重" in text:
-            return UserMessage("找不到模型权重文件", "指定的模型文件不存在。",
-                               "请联系部署人员确认模型目录（设置 → 模型目录）里有对应的 .pt 文件。", detail)
+            missing = text.split(":", 1)[1].strip() if ":" in text else ""
+            reason = f"指定的模型文件不存在：{missing}" if missing else "指定的模型文件不存在。"
+            return UserMessage("找不到模型权重文件", reason,
+                               "请在“设置 → 模型目录”选择存放 .pt 文件的文件夹，并确认其中有对应的模型文件。", detail)
         if "影像" in text:  # “找不到正射影像文件”“栅格影像文件不存在”等流水线文案
             return UserMessage("找不到影像文件", "影像可能被移动、改名，或所在磁盘不可用。",
                                "重新选择影像；如果在移动硬盘或网络位置，请先复制到本机磁盘。", detail)

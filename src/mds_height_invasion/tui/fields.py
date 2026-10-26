@@ -63,7 +63,7 @@ SCENE_FIELDS: dict[str, list[FieldDef]] = {
     "summarize": [
         FieldDef("source", "成果数据来源", "path", "单木/米草成果文件夹或 GIS 矢量"),
         FieldDef("zones", "管理分区矢量", "path", "保护区/林班/行政区划边界矢量 (与网格二选一)"),
-        FieldDef("grid_size_m", "规则网格边长(米)", "float", "无分区边界时生成规则网格 (如 100)"),
+        FieldDef("grid_size_m", "规则网格边长(米)", "float", "无分区边界时生成规则网格 (如 100)", default=100.0),
     ],
     "compare": [
         FieldDef("baseline", "基期成果来源", "path", "前期监测成果目录或矢量图层 (基准)"),

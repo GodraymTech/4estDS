@@ -25,20 +25,29 @@ def apply_overrides(config: MhiAppConfig, overrides: Mapping[str, Any]) -> MhiAp
     return MhiAppConfig.model_validate(data)
 
 
-def resolve_weights(value: Optional[str], model_dir: Optional[str]) -> Optional[str]:
-    """把相对路径权重解析成绝对路径。
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-    * 没有 ``model_dir``：保持原值（CLI 语义：相对当前目录）；
+
+def resolve_weights(value: Optional[str], model_dir: Optional[str]) -> Optional[str]:
+    """把权重路径一律解析成绝对路径（worker 的工作目录是任务目录，相对路径在那里必然失效）。
+
     * 绝对路径：原样使用；
-    * 相对路径：只在 ``model_dir`` 里按文件名查找——不再回退到当前目录，
-      这样从任何位置启动结果都一致；文件不存在时也指向模型目录，报错信息才指得对地方。
+    * 给了 ``model_dir``：只在模型目录里按文件名查找——不回退到当前目录，
+      这样从任何位置启动结果都一致；文件不存在时也指向模型目录，报错信息才指得对地方；
+    * 没给 ``model_dir``：先按当前目录解析，不存在再按项目根目录解析
+      （默认配置里的 ``.4estDS/models/...`` 就是相对项目根目录写的），都不存在则取当前目录的绝对路径。
     """
-    if not value or not model_dir:
+    if not value:
         return value
     path = Path(value).expanduser()
     if path.is_absolute():
         return str(path)
-    return str(Path(model_dir).expanduser() / path.name)
+    if model_dir:
+        return str(Path(model_dir).expanduser().resolve() / path.name)
+    for base in (Path.cwd(), PROJECT_ROOT):
+        if (base / path).is_file():
+            return str(base / path)
+    return str(Path.cwd() / path)
 
 
 def build_effective_config(base: MhiAppConfig, request: BaseRequest) -> MhiAppConfig:
@@ -51,13 +60,10 @@ def build_effective_config(base: MhiAppConfig, request: BaseRequest) -> MhiAppCo
         overrides.update(SENSITIVITIES[sensitivity].overrides)
     overrides.update(request.config_overrides())
     config = apply_overrides(base, overrides)
-
-    if request.model_dir:
-        config = apply_overrides(config, {
-            "detection.weights": resolve_weights(config.detection.weights, request.model_dir),
-            "invasion.weights": resolve_weights(config.invasion.weights, request.model_dir),
-        })
-    return config
+    return apply_overrides(config, {
+        "detection.weights": resolve_weights(config.detection.weights, request.model_dir),
+        "invasion.weights": resolve_weights(config.invasion.weights, request.model_dir),
+    })
 
 
 def load_effective_config(request: BaseRequest) -> MhiAppConfig:
@@ -85,18 +91,30 @@ def _scales_text(config: MhiAppConfig) -> str:
     return " + ".join(f"{size}px" for size in sizes)
 
 
-def _weights_name(value: Optional[str]) -> str:
-    return Path(value).name if value else "未配置"
+def _weights_text(value: Optional[str]) -> str:
+    """模型权重的完整绝对路径（让用户一眼看清到底用的是哪个文件）。"""
+    return value if value else "未配置"
 
 
-def summarize_config(config: MhiAppConfig) -> list[tuple[str, str]]:
-    """生效参数的可读摘要，用于确认页、任务记录与诊断包。"""
+def summarize_config(config: MhiAppConfig, operation: str = "assess", *,
+                     check_invasion: bool = False) -> list[tuple[str, str]]:
+    """生效参数的可读摘要，用于确认页、任务记录与诊断包；只列出该操作真正用到的参数。"""
     detection, invasion = config.detection, config.invasion
-    return [
-        ("单木识别灵敏度", f"置信度 ≥ {detection.conf_threshold:.2f}"),
-        ("单木检测窗口", f"{detection.tile_size}px，重叠 {detection.overlap_rate:.0%}"),
-        ("米草识别灵敏度", f"置信度 ≥ {invasion.conf_threshold:.2f}，最小斑块 {invasion.min_patch_area_m2:g} m²"),
-        ("米草分割尺度", f"{_scales_text(config)}，重叠 {invasion.overlap_rate:.0%}"),
-        ("单木模型", _weights_name(detection.weights)),
-        ("米草模型", _weights_name(invasion.weights)),
-    ]
+    use_trees = operation in ("infer", "assess", "batch")
+    use_invasion = operation in ("invasion", "assess") or (operation == "batch" and check_invasion)
+    rows: list[tuple[str, str]] = []
+    if use_trees:
+        rows += [
+            ("单木识别灵敏度", f"置信度 ≥ {detection.conf_threshold:.2f}"),
+            ("单木检测窗口", f"{detection.tile_size}px，重叠 {detection.overlap_rate:.0%}"),
+        ]
+    if use_invasion:
+        rows += [
+            ("米草识别灵敏度", f"置信度 ≥ {invasion.conf_threshold:.2f}，最小斑块 {invasion.min_patch_area_m2:g} m²"),
+            ("米草分割尺度", f"{_scales_text(config)}，重叠 {invasion.overlap_rate:.0%}"),
+        ]
+    if use_trees:
+        rows.append(("单木模型", _weights_text(detection.weights)))
+    if use_invasion:
+        rows.append(("米草模型", _weights_text(invasion.weights)))
+    return rows

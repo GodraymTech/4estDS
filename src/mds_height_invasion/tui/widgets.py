@@ -24,7 +24,7 @@ class StepBar(Widget):
 
     current_step: reactive[int] = reactive(1)
 
-    def __init__(self, steps: list[str], current: int = 1, id: Optional[str] = None):
+    def __init__(self, steps: list[str], current: int = 1, id: Optional[str] = "step-bar"):
         super().__init__(id=id)
         self.steps = steps
         self.current_step = current
@@ -103,11 +103,12 @@ class SceneCard(Widget):
         title_text = f"{self.card_title} [experimental]" if self.experimental else self.card_title
         yield Static(title_text, classes="scene-card-title")
         yield Static(self.desc, classes="scene-card-desc")
+        yield Static("↵ click/Enter", classes="scene-card-action")
 
-    def on_click(self) -> None:
+    def on_click(self, event: Any = None) -> None:
         self.post_message(self.Selected(self.key))
 
-    def on_key(self, event) -> None:
+    def on_key(self, event: Any) -> None:
         if event.key in ("enter", "space"):
             self.post_message(self.Selected(self.key))
 
@@ -176,11 +177,11 @@ class ProgressPanel(Widget):
     def on_overall(self, done: int, total: int, label: str = "") -> None:
         pct = (done / total * 100) if total > 0 else 0
         txt = f"总体进度：[{done}/{total}] {label}" if label else f"总体进度：[{done}/{total}] ({pct:.1f}%)"
-        self.overall_label.update(txt)
+        self.overall_label.update(Text(txt))
         self.overall_bar.update(total=total, progress=done)
 
     def on_stage(self, label: str, total: Optional[int] = None) -> None:
-        self.stage_label.update(f"当前阶段：{label}")
+        self.stage_label.update(Text(f"当前阶段：{label}"))
         self.stage_bar.update(total=total, progress=0)
 
     def on_advance(self, done: int, total: Optional[int] = None) -> None:

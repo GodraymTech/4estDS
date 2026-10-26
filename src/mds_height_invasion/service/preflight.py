@@ -113,7 +113,7 @@ def compare_processing(baseline: str | Path, current: str | Path) -> list[str]:
 
 
 def _weights_name(value: Optional[str]) -> str:
-    return Path(value).name if value else "未配置"
+    return to_display(value) if value else "未配置"
 
 
 def check_request(request: BaseRequest, *, config: Optional[MhiAppConfig] = None,

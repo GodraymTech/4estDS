@@ -40,7 +40,8 @@ def task_params(draft: BaseRequest, config: Optional[MhiAppConfig],
     if sensitivity:
         params.append(("识别灵敏度", SENSITIVITIES[sensitivity].label))
     if config is not None:
-        params.extend(summarize_config(config))
+        params.extend(summarize_config(config, draft.operation,
+                                      check_invasion=bool(getattr(draft, "check_invasion", False))))
     return params
 
 

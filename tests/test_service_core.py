@@ -119,7 +119,10 @@ def test_profile_and_sensitivity_tables_do_not_overlap():
 def test_standard_equals_base_config_and_profile_never_changes_result_caliber():
     base = MhiAppConfig()
     standard = build_effective_config(base, AssessRequest(image="a.tif", profile="standard", sensitivity="standard"))
-    assert standard == base
+    # 除“权重路径被绝对化”外，标准档与基础配置完全一致
+    assert standard.model_copy(update={"detection": base.detection, "invasion": base.invasion}) == base
+    assert standard.detection.model_dump(exclude={"weights"}) == base.detection.model_dump(exclude={"weights"})
+    assert standard.invasion.model_dump(exclude={"weights"}) == base.invasion.model_dump(exclude={"weights"})
     for profile in ("fast", "fine"):
         config = build_effective_config(base, AssessRequest(image="a.tif", profile=profile))
         assert config.detection.conf_threshold == base.detection.conf_threshold
@@ -181,8 +184,30 @@ def test_model_dir_resolves_relative_weights(tmp_path):
     config = build_effective_config(MhiAppConfig(), request)
     assert config.detection.weights == str(detector)
     assert config.invasion.weights == str(models / "m08-spartina-yolo26l-seg.pt")  # 不存在也指向模型目录
-    untouched = build_effective_config(MhiAppConfig(), InferRequest(image="a.tif"))
-    assert untouched.detection.weights == MhiAppConfig().detection.weights  # CLI 语义：不变
+
+
+def test_default_weights_are_absolute_and_independent_of_cwd(tmp_path, monkeypatch):
+    """worker 的工作目录是任务目录：生效配置里的权重必须是绝对路径，且从任何目录启动结果一致。"""
+    from mds_height_invasion.service.tuning import PROJECT_ROOT
+
+    monkeypatch.chdir(tmp_path)
+    config = build_effective_config(MhiAppConfig(), InferRequest(image="a.tif"))
+    for weights in (config.detection.weights, config.invasion.weights):
+        assert Path(weights).is_absolute()
+    expected = PROJECT_ROOT / MhiAppConfig().detection.weights
+    if expected.is_file():  # 开发机上存在默认模型时，必须按项目根目录找到它
+        assert config.detection.weights == str(expected)
+
+
+def test_summarize_config_only_lists_models_the_operation_uses():
+    config = MhiAppConfig()
+    infer_rows = dict(summarize_config(config, "infer"))
+    assert "单木模型" in infer_rows and "米草模型" not in infer_rows and "米草识别灵敏度" not in infer_rows
+    invasion_rows = dict(summarize_config(config, "invasion"))
+    assert "米草模型" in invasion_rows and "单木模型" not in invasion_rows
+    assert {"单木模型", "米草模型"} <= set(dict(summarize_config(config, "assess")))
+    assert "米草模型" not in dict(summarize_config(config, "batch"))
+    assert "米草模型" in dict(summarize_config(config, "batch", check_invasion=True))
 
 
 MINIMAL = {

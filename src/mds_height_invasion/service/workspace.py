@@ -306,6 +306,9 @@ class Workspace:
 
 # ---- 用户级状态：记住上次使用的工作区 ----
 def _app_state_path() -> Path:
+    override = os.environ.get("MHI_CONFIG_DIR")
+    if override:
+        return Path(override) / "app.json"
     return Path(platformdirs.user_config_dir("mhi", appauthor=False)) / "app.json"
 
 
@@ -330,6 +333,12 @@ def save_app_state(**fields: Any) -> None:
 def last_workspace() -> Optional[Path]:
     value = load_app_state().get("workspace")
     if value and Workspace.is_workspace(value):
+        # 只有在确为用户默认全局配置文件时，才过滤遗留的测试/临时目录
+        default_cfg = Path(platformdirs.user_config_dir("mhi", appauthor=False)) / "app.json"
+        if _app_state_path() == default_cfg:
+            p_str = str(value)
+            if "/pytest-" in p_str or p_str.startswith("/tmp/"):
+                return None
         return Path(value)
     return None
 

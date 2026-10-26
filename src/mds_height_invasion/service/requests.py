@@ -292,7 +292,7 @@ class CompareRequest(BaseRequest):
     operation: ClassVar[str] = "compare"
     baseline: str
     current: str
-    output: str
+    output: str = "outputs/comparison"
     max_distance_m: float = Field(10.0, gt=0)
     min_iou: float = Field(0.05, ge=0, le=1)
     area_tolerance_m2: float = Field(1.0, ge=0)
@@ -305,7 +305,7 @@ class CompareRequest(BaseRequest):
 class SummarizeRequest(BaseRequest):
     operation: ClassVar[str] = "summarize"
     source: str
-    output: str
+    output: str = "outputs/summary"
     zones: Optional[str] = None
     zone_id_field: Optional[str] = None
     grid_size_m: Optional[float] = Field(None, gt=0)
@@ -338,7 +338,7 @@ class EvaluateRequest(BaseRequest):
     operation: ClassVar[str] = "evaluate"
     predictions: str
     ground_truth: str
-    output: str
+    output: str = "outputs/evaluation"
     kind: str = "trees"
     confidence_threshold: float = Field(0.0, ge=0, le=1)
     min_area_m2: float = Field(0.0, ge=0)
@@ -362,7 +362,7 @@ class EvaluateRequest(BaseRequest):
 class PackageRequest(BaseRequest):
     operation: ClassVar[str] = "package"
     source: str
-    output: str
+    output: str = "outputs/package"
     create_zip: bool = False
     run_quality_checks: bool = True
 
