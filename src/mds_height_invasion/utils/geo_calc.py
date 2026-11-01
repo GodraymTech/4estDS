@@ -1,4 +1,5 @@
 """统一的地理空间度量与坐标转换工具。"""
+
 from __future__ import annotations
 
 import math
@@ -102,10 +103,12 @@ def pixel_box_to_geo_polygon(
     transform: Affine,
 ) -> Polygon:
     xmin, ymin, xmax, ymax = box_px
-    return Polygon([
-        transform * (xmin, ymin),
-        transform * (xmax, ymin),
-        transform * (xmax, ymax),
-        transform * (xmin, ymax),
-        transform * (xmin, ymin),
-    ])
+    return Polygon(
+        [
+            transform * (xmin, ymin),
+            transform * (xmax, ymin),
+            transform * (xmax, ymax),
+            transform * (xmin, ymax),
+            transform * (xmin, ymin),
+        ]
+    )

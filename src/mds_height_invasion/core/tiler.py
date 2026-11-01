@@ -2,6 +2,7 @@
 
 支持超大 TIF 图像在内存受限场景下的分块推断与无缝边界 NMS 聚合.
 """
+
 from __future__ import annotations
 
 from typing import Generator, List, Tuple
@@ -44,10 +45,7 @@ def apply_nms(boxes: List[DetectionBox], iou_threshold: float = 0.5) -> List[Det
     while sorted_boxes:
         best = sorted_boxes.pop(0)
         keep.append(best)
-        sorted_boxes = [
-            b for b in sorted_boxes
-            if compute_iou(best, b) < iou_threshold
-        ]
+        sorted_boxes = [b for b in sorted_boxes if compute_iou(best, b) < iou_threshold]
     return keep
 
 

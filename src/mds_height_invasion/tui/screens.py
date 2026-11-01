@@ -96,7 +96,7 @@ class HomeScreen(Screen):
         ws_display = to_display(app_state.workspace.root)
 
         with Horizontal(id="header-bar"):
-            yield Static("🌿 mds-HI 红树林智能监测", id="header-title")
+            yield Static("mds-HI 红树林智能监测", id="header-title")
             yield Static(f"工作区: {ws_display}", id="header-sub")
             yield Button("环境巡检", id="nav-diag", variant="default")
             yield Button("历史任务", id="nav-history", variant="default")
@@ -375,7 +375,7 @@ class WizardScreen(Screen):
             cfg = effective_config(req, self.scheme_advanced) if self.is_tunable else None
         except Exception as exc:  # noqa: BLE001
             msg = explain(exc)
-            container.mount(Static(f"❌ 参数配置异常：{msg.reason}", classes="modal-title", markup=False))
+            container.mount(Static(f"参数配置异常：{msg.reason}", classes="modal-title", markup=False))
             return
 
         for f in self.fields_def:
@@ -402,7 +402,7 @@ class WizardScreen(Screen):
             )
         except Exception as exc:  # noqa: BLE001
             msg = explain(exc)
-            container.mount(Static(f"❌ 无法创建任务：{msg.reason}", classes="modal-title", markup=False))
+            container.mount(Static(f"无法创建任务：{msg.reason}", classes="modal-title", markup=False))
             return
 
         record = self.prepared_task[1]
@@ -724,7 +724,7 @@ class ResultScreen(Screen):
             with Horizontal(id="header-bar"):
                 yield Static("作业结果", id="header-title")
             with VerticalScroll(classes="content-container"):
-                yield Static("❌ 找不到该任务的记录（task.json 缺失或损坏）。", markup=False)
+                yield Static("找不到该任务的记录（task.json 缺失或损坏）。", markup=False)
                 with Horizontal(classes="modal-buttons"):
                     yield Button("返回首页 (Esc)", id="btn-home", variant="default")
             yield Footer()
@@ -737,7 +737,7 @@ class ResultScreen(Screen):
 
         with VerticalScroll(classes="content-container"):
             if rec.error:
-                yield Static(f"❌ {rec.error.title}", classes="modal-title", markup=False)
+                yield Static(f"{rec.error.title}", classes="modal-title", markup=False)
                 yield Static(f"原因：{rec.error.reason}", markup=False)
                 if rec.error.hint:
                     yield Static(f"建议：{rec.error.hint}", classes="form-hint", markup=False)
@@ -964,7 +964,7 @@ class DiagnosticsScreen(Screen):
             payload = result.get("payload") or {}
             if "assessment" not in payload:
                 err = result.get("error") or {}
-                body.mount(Static("❌ 环境自检未能完成", classes="section-title"))
+                body.mount(Static("环境自检未能完成", classes="section-title"))
                 body.mount(Static(f"{err.get('title', '')}：{err.get('reason', '')}", markup=False))
                 body.mount(Static(f"{err.get('hint', '')}\n{err.get('detail', '')}", classes="form-hint", markup=False))
                 return
@@ -1107,7 +1107,7 @@ class FirstRunScreen(Screen):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-dialog-wide"):
-            yield Static("🌿 mds-HI 红树林智能监测系统 · 工作区配置", classes="modal-title")
+            yield Static("mds-HI 红树林智能监测系统 · 工作区配置", classes="modal-title")
             yield Static("请确认或设置用于存储成果数据、解译日志与配置的工作区目录 (推荐置于 Windows 固定磁盘):")
             yield PathField(value=self.default_ws, is_dir=True, id="first-run-ws")
             with Horizontal(classes="modal-buttons"):

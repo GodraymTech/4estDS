@@ -1,4 +1,5 @@
 """矢量读写、分析范围与空间裁剪的公共实现。"""
+
 from __future__ import annotations
 
 import warnings
@@ -138,7 +139,9 @@ def raster_data_footprint(
             if value
         ]
         footprint = unary_union([item for item in polygons if item is not None])
-        tolerance = max(abs(source.transform.a), abs(source.transform.e)) * max(scale_x, scale_y) * simplify_pixels
+        tolerance = (
+            max(abs(source.transform.a), abs(source.transform.e)) * max(scale_x, scale_y) * simplify_pixels
+        )
         footprint = footprint.simplify(tolerance, preserve_topology=True)
         if target_crs is not None and source.crs != target_crs:
             transformer = Transformer.from_crs(source.crs, target_crs, always_xy=True)

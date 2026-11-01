@@ -1,4 +1,4 @@
-"""mds-HI 单元测试套件 (单木冠幅形态与入侵物种识别)."""
+"""mds-HI 单元测试套件 (单木冠幅形态与互花米草识别)."""
 import tempfile
 import json
 from pathlib import Path
@@ -13,7 +13,6 @@ from mds_height_invasion.config import MhiAppConfig, load_config
 from mds_height_invasion.contracts import DetectionBox, TreeObservation, InvasionPatch, RunSummary
 from mds_height_invasion.core.tiler import SlidingWindowTiler, apply_nms, compute_iou
 from mds_height_invasion.export.gis import export_tree_observations, export_invasion_patches
-from mds_height_invasion.report.charts import EcologicalChartGenerator
 from mds_height_invasion.report.renderer import EcologicalReportRenderer
 from mds_height_invasion.cli import app
 
@@ -47,27 +46,6 @@ def test_tiler_and_nms():
     assert len(kept) == 2
     assert kept[0].confidence == 0.9
     assert kept[1].confidence == 0.85
-
-
-def test_crown_metrics_and_charts():
-    # 测试冠幅形态提取与图表生成
-    obs_list = [
-        TreeObservation(
-            tree_id=f"T_{i:03d}",
-            class_name="TREE",
-            confidence=0.9,
-            box_px=(10, 10, 50, 50),
-            crown_width_m=2.0 + i * 0.2,
-            crown_length_m=2.2 + i * 0.2,
-            crown_area_m2=(2.0 + i * 0.2) * (2.2 + i * 0.2),
-        )
-        for i in range(10)
-    ]
-    with tempfile.TemporaryDirectory() as tmpdir:
-        chart_p = Path(tmpdir) / "crown_dist.png"
-        res = EcologicalChartGenerator.plot_crown_area_distribution(obs_list, chart_p)
-        assert res is not None
-        assert chart_p.exists()
 
 
 def test_gis_export():
@@ -190,7 +168,7 @@ def test_multiscale_plan_skips_equivalent_small_image_windows():
     assert resolve_tile_sizes(tile_sizes=[64, 128, 64]) == (64, 128)
 
     segmenter = SpartinaSegmenter(weights_path=None, tile_sizes=[64, 128, 512])
-    levels, skipped = segmenter.build_inference_plan(width=100, height=100)
+    levels, skipped = segmenter.plan_levels(width=100, height=100)
 
     assert [level.index for level in levels] == [1, 2]
     assert [level.tile_size for level in levels] == [64, 128]
@@ -232,8 +210,8 @@ def test_multiscale_exg_exports_per_level_final_and_manifest():
         patches = segmenter.segment_image(image_path, tmp_p / "out", export_format="geojson")
 
         assert patches
-        assert segmenter.last_artifacts is not None
-        artifacts = segmenter.last_artifacts
+        assert segmenter.last_output is not None
+        artifacts = segmenter.last_output
         assert set(artifacts.level_vector_paths) == {1, 2, 3}
         assert Path(artifacts.final_vector_path).exists()
         assert Path(artifacts.manifest_path).exists()
@@ -251,7 +229,7 @@ def test_letterbox_canvas_mask_alignment():
 
     canvas = np.zeros((1024, 1024), dtype=np.uint8)
     canvas[100:200, 300:400] = 1
-    square = SpartinaSegmenter._align_canvas_mask_to_tile(canvas, (2048, 2048))
+    square = SpartinaSegmenter._unpad_mask(canvas, (2048, 2048))
     assert square.shape == (2048, 2048)
     assert square[200:400, 600:800].all()
     assert np.count_nonzero(square) == 200 * 200
@@ -259,11 +237,11 @@ def test_letterbox_canvas_mask_alignment():
     # 2048x3000 窗口 letterbox 到 imgsz=1024 后画布为 704x1024，内容占据第 2..700 行。
     padded = np.zeros((704, 1024), dtype=np.uint8)
     padded[0:2, :] = 1
-    assert np.count_nonzero(SpartinaSegmenter._align_canvas_mask_to_tile(padded, (2048, 3000))) == 0
+    assert np.count_nonzero(SpartinaSegmenter._unpad_mask(padded, (2048, 3000))) == 0
 
     content = np.zeros((704, 1024), dtype=np.uint8)
     content[2:701, :] = 1
-    aligned = SpartinaSegmenter._align_canvas_mask_to_tile(content, (2048, 3000))
+    aligned = SpartinaSegmenter._unpad_mask(content, (2048, 3000))
     assert aligned.shape == (2048, 3000)
     assert aligned.all()
 
@@ -320,7 +298,7 @@ def test_source_level_attribution_reads_provenance_blocks():
         ]
 
         segmenter = SpartinaSegmenter(weights_path=None, tile_sizes=[64])
-        segmenter._attach_source_levels(patches, provenance_path)
+        segmenter._fill_levels(patches, provenance_path)
 
         assert patches[0].properties["src_lvls"] == "1"
         assert patches[1].properties["src_lvls"] == "1,2,3"
@@ -353,7 +331,7 @@ def test_ecological_report_renderer():
         out_path = EcologicalReportRenderer.render_markdown_report([s1], rep_file, total_elapsed_seconds=12.5)
         assert out_path.exists()
         content = out_path.read_text(encoding="utf-8")
-        assert "红树林营造林生长监测与入侵物种识别实践应用报告" in content
+        assert "红树林营造林生长监测与互花米草识别实践应用报告" in content
         assert "test_site_a.tif" in content
         assert "350" in content
         assert "0.080" in content

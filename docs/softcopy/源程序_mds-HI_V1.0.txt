@@ -1,0 +1,3060 @@
+﻿基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 1 页 / 共 60 页
+from __future__ import annotations
+__version__ = "1.0"
+__system_name__ = "基于无人机遥感的红树营造林生长监测与互花米草识别系统"
+__system_short__ = "mds-HI"
+__all__ = [
+    "__version__",
+    "__system_name__",
+    "__system_short__",
+]
+from __future__ import annotations
+import os
+from pathlib import Path
+from typing import Any, Dict, Optional
+import yaml
+from pydantic import BaseModel, Field
+class DetectionConfig(BaseModel):
+    weights: Optional[str] = ".4estDS/models/m07-yolo26x-7d20f-det-2cls-e152_baseTrain15.pt"
+    conf_threshold: float = 0.25
+    iou_threshold: float = 0.60
+    model_input: int = 1024
+    tile_size: int = 1024
+    overlap_rate: float = 0.20
+    device: Optional[str] = None
+class InvasionConfig(BaseModel):
+    weights: Optional[str] = ".4estDS/models/m08-spartina-yolo26l-seg.pt"
+    tile_size: int = 2048
+    tile_levels: int = Field(default=1, ge=1, le=4)
+    tile_sizes: Optional[list[int]] = None
+    model_input_size: int = Field(default=1024, gt=0)
+    overlap_rate: float = 0.15
+    min_patch_area_m2: float = 10.0
+    conf_threshold: float = 0.30
+class BatchConfig(BaseModel):
+    output_dir: str = "outputs"
+    generate_report: bool = True
+    export_format: str = "shp"
+class SystemConfig(BaseModel):
+    name: str = "mds-HI"
+    log_level: str = "INFO"
+    log_dir: str = "logs"
+class MhiAppConfig(BaseModel):
+    system: SystemConfig = Field(default_factory=SystemConfig)
+    detection: DetectionConfig = Field(default_factory=DetectionConfig)
+    invasion: InvasionConfig = Field(default_factory=InvasionConfig)
+    batch: BatchConfig = Field(default_factory=BatchConfig)
+def load_config(config_path: Optional[str | Path] = None) -> MhiAppConfig:
+    resolved_path = None
+    if config_path:
+        resolved_path = Path(config_path)
+    elif os.getenv("MHI_CONFIG"):
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 2 页 / 共 60 页
+        resolved_path = Path(os.environ["MHI_CONFIG"])
+    else:
+        candidates = [
+            Path("configs/mhi_default.yaml"),
+            Path(__file__).resolve().parent.parent.parent / "configs" / "mhi_default.yaml",
+        ]
+        for candidate in candidates:
+            if candidate.exists():
+                resolved_path = candidate
+                break
+    if resolved_path and resolved_path.exists():
+        with open(resolved_path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+            return MhiAppConfig.model_validate(data)
+    return MhiAppConfig()
+from __future__ import annotations
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+from shapely.geometry import Polygon, MultiPolygon
+@dataclass
+class DetectionBox:
+    xmin: float
+    ymin: float
+    xmax: float
+    ymax: float
+    confidence: float
+    class_id: int
+    class_name: str
+    @property
+    def width(self) -> float:
+        return max(0.0, self.xmax - self.xmin)
+    @property
+    def height(self) -> float:
+        return max(0.0, self.ymax - self.ymin)
+    @property
+    def center(self) -> Tuple[float, float]:
+        return (self.xmin + self.xmax) / 2.0, (self.ymin + self.ymax) / 2.0
+    @property
+    def area_px(self) -> float:
+        return self.width * self.height
+@dataclass
+class TreeObservation:
+    tree_id: str
+    class_name: str
+    confidence: float
+    box_px: Tuple[float, float, float, float]
+    center_geo: Optional[Tuple[float, float]] = None
+    crown_geom_geo: Optional[Polygon] = None
+    crown_area_m2: Optional[float] = None
+    crown_width_m: Optional[float] = None
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 3 页 / 共 60 页
+    crown_length_m: Optional[float] = None
+    properties: Dict[str, Any] = field(default_factory=dict)
+@dataclass
+class InvasionPatch:
+    patch_id: str
+    species: str
+    confidence: float
+    area_m2: float
+    area_hm2: float
+    perimeter_m: float
+    polygon_geo: Polygon | MultiPolygon
+    properties: Dict[str, Any] = field(default_factory=dict)
+@dataclass
+class RunSummary:
+    image_name: str
+    image_path: str
+    run_id: str
+    timestamp: str
+    width_px: int
+    height_px: int
+    gsd_m: Optional[float]
+    coverage_area_hm2: Optional[float]
+    crs_wkt: Optional[str]
+    valid_area_hm2: Optional[float] = None
+    analysis_extent_path: Optional[str] = None
+    area_crs: Optional[str] = None
+    qc_status: Optional[str] = None
+    tree_count: int = 0
+    tree_species_distribution: Dict[str, int] = field(default_factory=dict)
+    tree_density_per_hm2: Optional[float] = None
+    tree_crown_summary: Dict[str, float] = field(default_factory=dict)
+    invasion_patch_count: int = 0
+    invasion_total_area_hm2: float = 0.0
+    invasion_ratio_percent: float = 0.0
+    vector_paths: Dict[str, str] = field(default_factory=dict)
+    elapsed_seconds: float = 0.0
+from __future__ import annotations
+from typing import Optional, Sequence
+DEFAULT_TILE_SIZES: tuple[int, ...] = (2048, 4096, 8192, 16384)
+MAX_TILE_LEVELS = 8
+def parse_tile_sizes(tile_sizes: Sequence[int]) -> tuple[int, ...]:
+    parsed: list[int] = []
+    for value in tile_sizes:
+        try:
+            size = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"切片尺度必须为正整数，当前值为: {value!r}") from exc
+        if size <= 0:
+            raise ValueError(f"切片尺度必须大于 0，当前值为: {size}")
+        if size not in parsed:
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 4 页 / 共 60 页
+            parsed.append(size)
+    if not parsed:
+        raise ValueError("至少需要一个切片尺度")
+    if len(parsed) > MAX_TILE_LEVELS:
+        raise ValueError(f"最多支持 {MAX_TILE_LEVELS} 个层级，当前为 {len(parsed)}")
+    return tuple(parsed)
+def resolve_tile_sizes(
+    *,
+    tile_levels: Optional[int] = None,
+    tile_sizes: Optional[Sequence[int]] = None,
+    tile_size: Optional[int] = None,
+) -> tuple[int, ...]:
+    if tile_sizes is not None:
+        return parse_tile_sizes(tile_sizes)
+    if tile_levels is not None:
+        if tile_levels < 1 or tile_levels > len(DEFAULT_TILE_SIZES):
+            raise ValueError(f"tile_levels 必须在 1 到 {len(DEFAULT_TILE_SIZES)} 之间，当前为 {tile_levels}")
+        return DEFAULT_TILE_SIZES[:tile_levels]
+    if tile_size is not None:
+        return parse_tile_sizes((tile_size,))
+    return (DEFAULT_TILE_SIZES[0],)
+from __future__ import annotations
+from typing import Optional, Protocol, runtime_checkable
+class Cancelled(BaseException):
+    pass
+@runtime_checkable
+class Reporter(Protocol):
+    def overall(self, done: int, total: int, label: str = "") -> None:
+        pass
+    def stage(self, label: str, total: Optional[int] = None) -> None:
+        pass
+    def advance(self, done: int, total: Optional[int] = None) -> None:
+        pass
+    def message(self, level: str, text: str) -> None:
+        pass
+class NullReporter:
+    def overall(self, done: int, total: int, label: str = "") -> None:
+        return None
+    def stage(self, label: str, total: Optional[int] = None) -> None:
+        return None
+    def advance(self, done: int, total: Optional[int] = None) -> None:
+        return None
+    def message(self, level: str, text: str) -> None:
+        return None
+NULL_REPORTER = NullReporter()
+def ensure_reporter(reporter: Optional[Reporter]) -> Reporter:
+    return reporter if reporter is not None else NULL_REPORTER
+from __future__ import annotations
+import os
+import sys
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 5 页 / 共 60 页
+import uuid
+from pathlib import Path
+from typing import Optional
+from loguru import logger
+_CONSOLE_FORMAT = (
+    "<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | "
+    "<level>{level: <8}</level> | "
+    "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
+    "<level>{message}</level>"
+)
+_FILE_FORMAT = (
+    "{time:YYYY-MM-DD HH:mm:ss.SSS} | "
+    "{level: <8} | "
+    "run_id={extra[run_id]} | "
+    "{name}:{function}:{line} - "
+    "{message}"
+)
+_INITIALIZED = False
+def setup_logger(
+    log_level: str = "INFO",
+    log_dir: Optional[str | Path] = None,
+    run_id: Optional[str] = None,
+    rotation: str = "50 MB",
+    retention: str = "30 days",
+    *,
+    console: bool = True,
+    log_file: Optional[str | Path] = None,
+) -> str:
+    global _INITIALIZED
+    current_run_id = run_id or uuid.uuid4().hex[:8]
+    level_str = log_level.upper() if isinstance(log_level, str) else "INFO"
+    logger.remove()
+    if console:
+        logger.add(
+            sys.stderr,
+            level=level_str,
+            format=_CONSOLE_FORMAT,
+            colorize=True,
+            enqueue=True,
+        )
+    if log_file is not None:
+        explicit_file = Path(log_file)
+        explicit_file.parent.mkdir(parents=True, exist_ok=True)
+        logger.add(
+            str(explicit_file),
+            level="DEBUG",
+            format=_FILE_FORMAT,
+            encoding="utf-8",
+            enqueue=False,
+            backtrace=True,
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 6 页 / 共 60 页
+            diagnose=True,
+        )
+    else:
+        target_dir = Path(log_dir or "logs")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        daily_file = target_dir / "mhi_{time:YYYY-MM-DD}.log"
+        logger.add(
+            str(daily_file),
+            level="DEBUG",
+            format=_FILE_FORMAT,
+            rotation=rotation,
+            retention=retention,
+            compression="zip",
+            encoding="utf-8",
+            enqueue=False,
+            backtrace=True,
+            diagnose=True,
+        )
+    logger.configure(extra={"run_id": current_run_id, "module": "root"})
+    _INITIALIZED = True
+    logger.info(
+        "日志已启动 级别={} 轮转={} 保留={} run_id={}", level_str, rotation, retention, current_run_id
+    )
+    return current_run_id
+def get_logger(module_name: Optional[str] = None):
+    if not _INITIALIZED:
+        setup_logger()
+    return logger.bind(module=module_name or "root")
+from __future__ import annotations
+import math
+from typing import Union
+from pyproj import CRS as PyprojCRS
+from pyproj import Geod, Transformer
+from rasterio.crs import CRS
+from rasterio.transform import Affine, xy
+from shapely.geometry import MultiPolygon, Polygon
+from shapely.ops import transform as transform_geometry
+from shapely.validation import make_valid
+Geometry = Union[Polygon, MultiPolygon]
+def _pyproj_crs(crs: CRS | str | PyprojCRS | None) -> PyprojCRS:
+    if crs is None:
+        raise ValueError("空间度量需要明确的坐标参考系统 (CRS)")
+    return PyprojCRS.from_user_input(crs)
+def _wgs84_geometry(geom, crs: CRS | str | PyprojCRS):
+    source = _pyproj_crs(crs)
+    if source == PyprojCRS.from_epsg(4326):
+        return geom
+    transformer = Transformer.from_crs(source, 4326, always_xy=True)
+    return transform_geometry(transformer.transform, geom)
+def local_metric_crs(geom, crs: CRS | str | PyprojCRS) -> PyprojCRS:
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 7 页 / 共 60 页
+    source = _pyproj_crs(crs)
+    if source.is_projected and source.axis_info and source.axis_info[0].unit_name == "metre":
+        return source
+    geographic = _wgs84_geometry(geom, source)
+    center = geographic.centroid
+    zone = min(60, max(1, int((center.x + 180.0) // 6.0) + 1))
+    return PyprojCRS.from_epsg(32600 + zone if center.y >= 0 else 32700 + zone)
+def to_metric_geometry(
+    geom,
+    crs: CRS | str | PyprojCRS | None,
+    area_crs: CRS | str | PyprojCRS | None = None,
+):
+    source = _pyproj_crs(crs)
+    target = _pyproj_crs(area_crs) if area_crs is not None else local_metric_crs(geom, source)
+    if not target.is_projected:
+        raise ValueError("面积/距离计算 CRS 必须为投影坐标系")
+    if source == target:
+        return geom
+    transformer = Transformer.from_crs(source, target, always_xy=True)
+    return transform_geometry(transformer.transform, geom)
+def calculate_polygon_metrics(
+    geom: Geometry,
+    crs: CRS | str | PyprojCRS | None,
+    center_lat: float | None = None,
+    area_crs: CRS | str | PyprojCRS | None = None,
+) -> tuple[float, float, float]:
+    del center_lat
+    if geom is None or geom.is_empty:
+        return 0.0, 0.0, 1.0
+    if not geom.is_valid:
+        geom = make_valid(geom)
+    source = _pyproj_crs(crs)
+    if area_crs is None and source.is_geographic:
+        area_m2, perimeter_m = Geod(ellps="WGS84").geometry_area_length(geom)
+        area_m2, perimeter_m = abs(area_m2), abs(perimeter_m)
+    else:
+        metric = to_metric_geometry(geom, source, area_crs)
+        area_m2, perimeter_m = metric.area, metric.length
+    shape_index = perimeter_m / (2.0 * math.sqrt(math.pi * area_m2)) if area_m2 > 1e-9 else 1.0
+    return max(0.0, area_m2), max(0.0, perimeter_m), shape_index
+def compute_pixel_resolution(
+    transform: Affine,
+    crs: CRS | None,
+    width: int,
+    height: int,
+) -> tuple[float, float, float]:
+    if crs is None:
+        raise ValueError("栅格缺少 CRS，无法计算物理分辨率")
+    res_x, res_y = abs(transform.a), abs(transform.e)
+    if not crs.is_geographic:
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 8 页 / 共 60 页
+        return res_x, res_y, res_x * res_y
+    center_x, center_y = xy(transform, height / 2.0, width / 2.0)
+    geod = Geod(ellps="WGS84")
+    gsd_x = geod.line_length([center_x - res_x / 2, center_x + res_x / 2], [center_y, center_y])
+    gsd_y = geod.line_length([center_x, center_x], [center_y - res_y / 2, center_y + res_y / 2])
+    return abs(gsd_x), abs(gsd_y), abs(gsd_x * gsd_y)
+def pixel_box_to_geo_polygon(
+    box_px: tuple[float, float, float, float],
+    transform: Affine,
+) -> Polygon:
+    xmin, ymin, xmax, ymax = box_px
+    return Polygon(
+        [
+            transform * (xmin, ymin),
+            transform * (xmax, ymin),
+            transform * (xmax, ymax),
+            transform * (xmin, ymax),
+            transform * (xmin, ymin),
+        ]
+    )
+from __future__ import annotations
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional, Tuple
+import numpy as np
+import rasterio
+from rasterio.crs import CRS
+from rasterio.transform import Affine
+from rasterio.windows import Window
+from shapely.geometry import box
+from .geo_calc import calculate_polygon_metrics, compute_pixel_resolution
+@dataclass
+class RasterMetadata:
+    path: Path
+    width: int
+    height: int
+    count: int
+    dtype: str
+    crs: Optional[CRS]
+    transform: Affine
+    nodata: Optional[float]
+    gsd_x_m: float
+    gsd_y_m: float
+    pixel_area_m2: float
+    coverage_area_hm2: float
+    is_geographic: bool
+def read_raster_metadata(image_path: str | Path) -> RasterMetadata:
+    img_p = Path(image_path)
+    if not img_p.exists():
+        raise FileNotFoundError(f"栅格影像文件不存在: {img_p}")
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 9 页 / 共 60 页
+    with rasterio.open(img_p) as src:
+        w, h = src.width, src.height
+        crs = src.crs
+        transform = src.transform
+        count = src.count
+        dtype = str(src.dtypes[0])
+        nodata = src.nodata
+        gsd_x, gsd_y, px_area = compute_pixel_resolution(transform, crs, w, h)
+        footprint = box(*src.bounds)
+        coverage_hm2 = calculate_polygon_metrics(footprint, crs)[0] / 10000.0
+        is_geo = crs.is_geographic
+    return RasterMetadata(
+        path=img_p,
+        width=w,
+        height=h,
+        count=count,
+        dtype=dtype,
+        crs=crs,
+        transform=transform,
+        nodata=nodata,
+        gsd_x_m=gsd_x,
+        gsd_y_m=gsd_y,
+        pixel_area_m2=px_area,
+        coverage_area_hm2=coverage_hm2,
+        is_geographic=is_geo,
+    )
+def compute_exg_index(
+    rgb_arr: np.ndarray,
+    scale_to_255: bool = False,
+) -> np.ndarray:
+    if rgb_arr.ndim != 3:
+        raise ValueError(f"输入数组必须为 3 通道遥感影像，当前维度为: {rgb_arr.shape}")
+    if rgb_arr.shape[0] in (3, 4):
+        r = rgb_arr[0].astype(np.float32)
+        g = rgb_arr[1].astype(np.float32)
+        b = rgb_arr[2].astype(np.float32)
+    else:
+        r = rgb_arr[:, :, 0].astype(np.float32)
+        g = rgb_arr[:, :, 1].astype(np.float32)
+        b = rgb_arr[:, :, 2].astype(np.float32)
+    exg = 2.0 * g - r - b
+    if scale_to_255:
+        p2, p98 = np.percentile(exg, (2, 98))
+        denom = max(p98 - p2, 1e-5)
+        clipped = np.clip((exg - p2) / denom * 255.0, 0, 255).astype(np.uint8)
+        return clipped
+    return exg
+from __future__ import annotations
+from typing import Generator, List, Tuple
+import numpy as np
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 10 页 / 共 60 页
+import rasterio
+from rasterio.windows import Window
+from ..contracts import DetectionBox
+from ..log import get_logger
+log = get_logger("tiler")
+def compute_iou(box1: DetectionBox, box2: DetectionBox) -> float:
+    xx1 = max(box1.xmin, box2.xmin)
+    yy1 = max(box1.ymin, box2.ymin)
+    xx2 = min(box1.xmax, box2.xmax)
+    yy2 = min(box1.ymax, box2.ymax)
+    w = max(0.0, xx2 - xx1)
+    h = max(0.0, yy2 - yy1)
+    intersection = w * h
+    union = box1.area_px + box2.area_px - intersection
+    if union <= 0:
+        return 0.0
+    return intersection / union
+def apply_nms(boxes: List[DetectionBox], iou_threshold: float = 0.5) -> List[DetectionBox]:
+    if not boxes:
+        return []
+    sorted_boxes = sorted(boxes, key=lambda b: b.confidence, reverse=True)
+    keep: List[DetectionBox] = []
+    while sorted_boxes:
+        best = sorted_boxes.pop(0)
+        keep.append(best)
+        sorted_boxes = [b for b in sorted_boxes if compute_iou(best, b) < iou_threshold]
+    return keep
+class SlidingWindowTiler:
+    def __init__(
+        self,
+        tile_size: int = 1024,
+        overlap_rate: float = 0.20,
+        max_nodata_ratio: float = 0.85,
+    ):
+        self.tile_size = tile_size
+        self.overlap_rate = overlap_rate
+        self.step = int(round(tile_size * (1.0 - overlap_rate)))
+        self.max_nodata_ratio = max_nodata_ratio
+    def generate_windows(
+        self,
+        width: int,
+        height: int,
+    ) -> List[Window]:
+        windows = []
+        y = 0
+        while y < height:
+            h_curr = min(self.tile_size, height - y)
+            x = 0
+            while x < width:
+                w_curr = min(self.tile_size, width - x)
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 11 页 / 共 60 页
+                windows.append(Window(col_off=x, row_off=y, width=w_curr, height=h_curr))
+                if x + w_curr >= width:
+                    break
+                x += self.step
+            if y + h_curr >= height:
+                break
+            y += self.step
+        return windows
+    def is_tile_valid(
+        self,
+        patch: np.ndarray,
+        nodata_val: float | None = None,
+    ) -> bool:
+        if patch.size == 0:
+            return False
+        if nodata_val is not None:
+            if np.isnan(nodata_val):
+                invalid_ratio = np.mean(np.isnan(patch))
+            else:
+                invalid_ratio = np.mean(patch == nodata_val)
+            if invalid_ratio > self.max_nodata_ratio:
+                return False
+        if patch.ndim == 3 and patch.shape[2] == 4:
+            alpha = patch[:, :, 3]
+            if np.mean(alpha == 0) > self.max_nodata_ratio:
+                return False
+        if np.mean(patch == 0) > self.max_nodata_ratio:
+            return False
+        return True
+from __future__ import annotations
+import gc
+from pathlib import Path
+from typing import List, Optional, Sequence, Union
+import numpy as np
+import torch
+from ultralytics import YOLO
+from ..contracts import DetectionBox
+from ..log import get_logger
+log = get_logger("detector")
+class TreeDetector:
+    def __init__(
+        self,
+        weights_path: str | Path,
+        conf_threshold: float = 0.25,
+        iou_threshold: float = 0.60,
+        model_input: int = 1024,
+        device: Optional[str] = None,
+    ):
+        self.weights_path = Path(weights_path)
+        self.conf_threshold = conf_threshold
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 12 页 / 共 60 页
+        self.iou_threshold = iou_threshold
+        self.model_input = model_input
+        if not self.weights_path.exists():
+            raise FileNotFoundError(f"找不到指定的模型权重文件: {self.weights_path}")
+        if device is not None:
+            self.device = device
+        elif torch.cuda.is_available():
+            self.device = "cuda:0"
+        else:
+            self.device = "cpu"
+        log.info(
+            "加载检测模型: 路径='{}' 设备='{}' 输入尺寸={} 置信度阈值={:.2f}",
+            self.weights_path.name,
+            self.device,
+            self.model_input,
+            self.conf_threshold,
+        )
+        self._model = YOLO(str(self.weights_path))
+        self.class_names = self._model.names
+    def predict_patch(
+        self,
+        patch: np.ndarray,
+        offset_x: float = 0.0,
+        offset_y: float = 0.0,
+    ) -> List[DetectionBox]:
+        results = self._model.predict(
+            source=patch,
+            imgsz=self.model_input,
+            conf=self.conf_threshold,
+            iou=self.iou_threshold,
+            device=self.device,
+            verbose=False,
+        )
+        detections: List[DetectionBox] = []
+        if not results:
+            return detections
+        r = results[0]
+        if r.boxes is None or len(r.boxes) == 0:
+            return detections
+        xyxy = r.boxes.xyxy.cpu().numpy()
+        confs = r.boxes.conf.cpu().numpy()
+        classes = r.boxes.cls.cpu().numpy().astype(int)
+        for box, conf, cls_id in zip(xyxy, confs, classes):
+            cls_name = self.class_names.get(cls_id, str(cls_id))
+            detections.append(
+                DetectionBox(
+                    xmin=float(box[0] + offset_x),
+                    ymin=float(box[1] + offset_y),
+                    xmax=float(box[2] + offset_x),
+                    ymax=float(box[3] + offset_y),
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 13 页 / 共 60 页
+                    confidence=float(conf),
+                    class_id=int(cls_id),
+                    class_name=cls_name,
+                )
+            )
+        return detections
+    def release(self):
+        if hasattr(self, "_model"):
+            del self._model
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        gc.collect()
+from __future__ import annotations
+import math
+from typing import Dict, List, Optional, Tuple
+import numpy as np
+from affine import Affine
+from rasterio.crs import CRS
+from shapely.geometry import Polygon
+from shapely.geometry import box as shapely_box
+from mds_height_invasion.contracts import DetectionBox, TreeObservation
+from mds_height_invasion.utils.geo_calc import calculate_polygon_metrics, to_metric_geometry
+class TreeCrownEstimator:
+    def __init__(
+        self,
+        transform: Affine,
+        crs: CRS,
+        gsd_x_m: float,
+        gsd_y_m: float,
+        total_survey_area_m2: Optional[float] = None,
+    ) -> None:
+        self.transform = transform
+        self.crs = crs
+        self.gsd_x_m = max(float(gsd_x_m), 1e-4)
+        self.gsd_y_m = max(float(gsd_y_m), 1e-4)
+        self.total_survey_area_m2 = total_survey_area_m2
+    def estimate_observation(
+        self,
+        box: DetectionBox,
+        tree_id: str,
+        use_ellipse_approx: bool = True,
+    ) -> TreeObservation:
+        geo_x0, geo_y0 = self.transform * (box.xmin, box.ymin)
+        geo_x1, geo_y1 = self.transform * (box.xmax, box.ymax)
+        min_x, max_x = min(geo_x0, geo_x1), max(geo_x0, geo_x1)
+        min_y, max_y = min(geo_y0, geo_y1), max(geo_y0, geo_y1)
+        center_x = (min_x + max_x) / 2.0
+        center_y = (min_y + max_y) / 2.0
+        crown_geom = shapely_box(min_x, min_y, max_x, max_y)
+        metric_crown = to_metric_geometry(crown_geom, self.crs)
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 14 页 / 共 60 页
+        min_mx, min_my, max_mx, max_my = metric_crown.bounds
+        crown_width_m = max_mx - min_mx
+        crown_length_m = max_my - min_my
+        crown_area_m2, _, _ = calculate_polygon_metrics(crown_geom, self.crs)
+        if use_ellipse_approx:
+            crown_area_m2 *= math.pi / 4.0
+        return TreeObservation(
+            tree_id=tree_id,
+            class_name=box.class_name,
+            confidence=box.confidence,
+            box_px=(box.xmin, box.ymin, box.xmax, box.ymax),
+            center_geo=(center_x, center_y),
+            crown_geom_geo=crown_geom,
+            crown_area_m2=round(crown_area_m2, 4),
+            crown_width_m=round(crown_width_m, 3),
+            crown_length_m=round(crown_length_m, 3),
+        )
+    def compute_canopy_metrics(
+        self,
+        observations: List[TreeObservation],
+        survey_area_m2: Optional[float] = None,
+    ) -> Dict[str, float]:
+        valid_areas = [
+            obs.crown_area_m2
+            for obs in observations
+            if obs.crown_area_m2 is not None and obs.crown_area_m2 > 0.0
+        ]
+        if not valid_areas:
+            return {
+                "count": 0.0,
+                "total_crown_area_m2": 0.0,
+                "avg_crown_area_m2": 0.0,
+                "canopy_cover_pct": 0.0,
+            }
+        total_crown_m2 = float(np.sum(valid_areas))
+        avg_crown_m2 = float(np.mean(valid_areas))
+        area_ref = survey_area_m2 or self.total_survey_area_m2
+        canopy_cover = 0.0
+        if area_ref and area_ref > 0.0:
+            canopy_cover = min(100.0, (total_crown_m2 / area_ref) * 100.0)
+        return {
+            "count": float(len(observations)),
+            "total_crown_area_m2": round(total_crown_m2, 2),
+            "avg_crown_area_m2": round(avg_crown_m2, 3),
+            "canopy_cover_pct": round(canopy_cover, 2),
+        }
+from __future__ import annotations
+import warnings
+from pathlib import Path
+from typing import Iterable
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 15 页 / 共 60 页
+from affine import Affine
+import geopandas as gpd
+import numpy as np
+import rasterio
+from pyproj import Transformer
+from rasterio.features import geometry_mask, shapes
+from rasterio.windows import Window, bounds as window_bounds
+from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, box, mapping, shape
+from shapely.ops import transform as transform_geometry
+from shapely.ops import unary_union
+from shapely.validation import make_valid
+from ..contracts import InvasionPatch, TreeObservation
+from ..utils.geo_calc import calculate_polygon_metrics, to_metric_geometry
+def read_vector(path: str | Path, layer: str | None = None) -> gpd.GeoDataFrame:
+    source = Path(path)
+    if not source.exists():
+        raise FileNotFoundError(f"矢量文件不存在: {source}")
+    frame = gpd.read_file(source, layer=layer) if layer else gpd.read_file(source)
+    if frame.crs is None:
+        raise ValueError(f"矢量缺少 CRS: {source}")
+    return frame
+def write_vector(
+    frame: gpd.GeoDataFrame,
+    path: str | Path,
+    *,
+    layer: str | None = None,
+) -> Path:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if frame.crs is None:
+        raise ValueError("导出矢量必须具有 CRS")
+    suffix = target.suffix.lower()
+    if suffix == ".gpkg":
+        frame.to_file(target, layer=layer or target.stem, driver="GPKG")
+    elif suffix == ".geojson":
+        frame.to_file(target, driver="GeoJSON")
+    elif suffix == ".shp":
+        frame.to_file(target, driver="ESRI Shapefile", encoding="utf-8")
+    else:
+        raise ValueError(f"不支持的矢量格式: {suffix}；仅支持 .gpkg/.geojson/.shp")
+    return target
+def polygonal(geom):
+    if geom is None or geom.is_empty:
+        return None
+    if not geom.is_valid:
+        geom = make_valid(geom)
+    if isinstance(geom, (Polygon, MultiPolygon)):
+        return geom if not geom.is_empty else None
+    if isinstance(geom, GeometryCollection):
+        polygons = [polygonal(item) for item in geom.geoms]
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 16 页 / 共 60 页
+        polygons = [item for item in polygons if item is not None]
+        return unary_union(polygons) if polygons else None
+    return None
+def combined_geometry(paths: Iterable[str | Path], target_crs) -> object | None:
+    geometries = []
+    for path in paths:
+        frame = read_vector(path)
+        projected = frame.to_crs(target_crs) if frame.crs != target_crs else frame
+        geometries.extend(item for item in projected.geometry if item is not None and not item.is_empty)
+    if not geometries:
+        return None
+    union = unary_union(geometries)
+    return make_valid(union) if not union.is_valid else union
+def resolve_analysis_extent(
+    *,
+    bounds,
+    crs,
+    aoi: str | Path | None = None,
+    exclude_mask: str | Path | None = None,
+    valid_mask: str | Path | None = None,
+):
+    extent = box(*bounds)
+    if aoi:
+        area = combined_geometry([aoi], crs)
+        if area is None:
+            raise ValueError("AOI 不包含有效几何")
+        extent = extent.intersection(area)
+    if valid_mask:
+        valid = combined_geometry([valid_mask], crs)
+        if valid is None:
+            raise ValueError("有效观测掩膜不包含有效几何")
+        extent = extent.intersection(valid)
+    if exclude_mask:
+        excluded = combined_geometry([exclude_mask], crs)
+        if excluded is not None:
+            extent = extent.difference(excluded)
+    if not extent.is_valid:
+        extent = make_valid(extent)
+    if extent.is_empty or extent.area <= 0:
+        raise ValueError("分析范围为空：请检查 AOI、有效掩膜与排除掩膜的空间关系")
+    return extent
+def raster_data_footprint(
+    image_path: str | Path,
+    *,
+    target_crs=None,
+    max_dimension: int = 4096,
+    simplify_pixels: float = 2.0,
+):
+    with rasterio.Env(GDAL_CACHEMAX=128), rasterio.open(image_path) as source:
+        if source.crs is None:
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 17 页 / 共 60 页
+            raise ValueError("栅格缺少 CRS，无法构建有效观测足迹")
+        factor = max(source.width, source.height) / max(1, max_dimension)
+        out_width = max(1, round(source.width / max(1.0, factor)))
+        out_height = max(1, round(source.height / max(1.0, factor)))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            mask = source.dataset_mask(out_shape=(out_height, out_width))
+        if not np.any(mask):
+            raise ValueError("栅格没有有效像元，无法构建分析范围")
+        scale_x = source.width / out_width
+        scale_y = source.height / out_height
+        sampled_transform = source.transform * Affine.scale(scale_x, scale_y)
+        polygons = [
+            polygonal(shape(geometry))
+            for geometry, value in shapes(mask, mask=mask, transform=sampled_transform)
+            if value
+        ]
+        footprint = unary_union([item for item in polygons if item is not None])
+        tolerance = (
+            max(abs(source.transform.a), abs(source.transform.e)) * max(scale_x, scale_y) * simplify_pixels
+        )
+        footprint = footprint.simplify(tolerance, preserve_topology=True)
+        if target_crs is not None and source.crs != target_crs:
+            transformer = Transformer.from_crs(source.crs, target_crs, always_xy=True)
+            footprint = transform_geometry(transformer.transform, footprint)
+    return polygonal(footprint)
+def compute_valid_area_hm2(
+    image_path: str | Path,
+    extent,
+    crs,
+    area_crs=None,
+    *,
+    window_size: int = 2048,
+) -> float:
+    extent_area_m2 = calculate_polygon_metrics(extent, crs, area_crs=area_crs)[0]
+    with rasterio.Env(GDAL_CACHEMAX=128), rasterio.open(image_path) as source:
+        raster_extent = extent
+        if source.crs != crs:
+            transformer = Transformer.from_crs(crs, source.crs, always_xy=True)
+            raster_extent = transform_geometry(transformer.transform, extent)
+        left, bottom, right, top = raster_extent.bounds
+        col_min = max(0, int((left - source.transform.c) / source.transform.a))
+        col_max = min(source.width, int(np.ceil((right - source.transform.c) / source.transform.a)))
+        row_min = max(0, int((top - source.transform.f) / source.transform.e))
+        row_max = min(source.height, int(np.ceil((bottom - source.transform.f) / source.transform.e)))
+        if col_min >= col_max or row_min >= row_max:
+            return 0.0
+        valid_pixels = inside_pixels = 0
+        for row_off in range(row_min, row_max, window_size):
+            for col_off in range(col_min, col_max, window_size):
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 18 页 / 共 60 页
+                window = Window(
+                    col_off,
+                    row_off,
+                    min(window_size, col_max - col_off),
+                    min(window_size, row_max - row_off),
+                )
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    mask = source.dataset_mask(window=window)
+                inside = geometry_mask(
+                    [mapping(raster_extent)],
+                    out_shape=mask.shape,
+                    transform=source.window_transform(window),
+                    invert=True,
+                )
+                inside_count = int(np.count_nonzero(inside))
+                if inside_count:
+                    inside_pixels += inside_count
+                    valid_pixels += int(np.count_nonzero(mask[inside]))
+    if inside_pixels == 0:
+        return 0.0
+    return extent_area_m2 * min(1.0, valid_pixels / inside_pixels) / 10000.0
+def save_analysis_extent(geom, crs, path: str | Path) -> Path:
+    frame = gpd.GeoDataFrame({"extent_id": [1]}, geometry=[geom], crs=crs)
+    return write_vector(frame, path)
+def window_intersects_extent(window: Window, transform, extent) -> bool:
+    return box(*window_bounds(window, transform)).intersects(extent)
+def clip_tree_observations(
+    observations: list[TreeObservation],
+    extent,
+    crs,
+    area_crs=None,
+) -> list[TreeObservation]:
+    clipped = []
+    for observation in observations:
+        if observation.crown_geom_geo is None:
+            continue
+        center = observation.crown_geom_geo.centroid
+        if not extent.covers(center):
+            continue
+        crown = polygonal(observation.crown_geom_geo.intersection(extent))
+        if crown is None:
+            continue
+        area, _, _ = calculate_polygon_metrics(crown, crs, area_crs=area_crs)
+        metric = to_metric_geometry(crown, crs, area_crs)
+        min_x, min_y, max_x, max_y = metric.bounds
+        observation.crown_geom_geo = crown
+        observation.center_geo = (center.x, center.y)
+        observation.crown_area_m2 = round(area, 4)
+        observation.crown_width_m = round(max_x - min_x, 3)
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 19 页 / 共 60 页
+        observation.crown_length_m = round(max_y - min_y, 3)
+        clipped.append(observation)
+    for index, observation in enumerate(clipped, 1):
+        observation.tree_id = f"T_{index:06d}"
+    return clipped
+def clip_invasion_patches(
+    patches: list[InvasionPatch],
+    extent,
+    crs,
+    min_area_m2: float = 0.0,
+    area_crs=None,
+) -> list[InvasionPatch]:
+    clipped = []
+    for patch in patches:
+        geometry = polygonal(patch.polygon_geo.intersection(extent))
+        if geometry is None:
+            continue
+        area, perimeter, shape_index = calculate_polygon_metrics(geometry, crs, area_crs=area_crs)
+        if area < min_area_m2:
+            continue
+        patch.polygon_geo = geometry
+        patch.area_m2 = round(area, 2)
+        patch.area_hm2 = round(area / 10000.0, 6)
+        patch.perimeter_m = round(perimeter, 2)
+        patch.properties["shape_idx"] = round(shape_index, 3)
+        clipped.append(patch)
+    for index, patch in enumerate(clipped, 1):
+        patch.patch_id = f"SP_{index:04d}"
+    return clipped
+def extent_to_geojson(geom) -> dict:
+    return mapping(geom)
+from __future__ import annotations
+import json
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable, List, Optional, Sequence
+import cv2
+import numpy as np
+import rasterio
+from rasterio.features import geometry_mask, shapes
+from rasterio.windows import Window, bounds as window_bounds, transform as window_transform
+from scipy.ndimage import binary_closing
+from shapely.geometry import MultiPolygon, Polygon, box, mapping, shape
+from shapely.strtree import STRtree
+from shapely.validation import make_valid
+from ..analysis.spatial import (
+    clip_invasion_patches,
+    compute_valid_area_hm2,
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 20 页 / 共 60 页
+    polygonal,
+    raster_data_footprint,
+    resolve_analysis_extent,
+    save_analysis_extent,
+)
+from ..contracts import InvasionPatch
+from ..export.gis import export_invasion_patches
+from ..log import get_logger
+from ..progress import Reporter, ensure_reporter
+from ..scales import (
+    DEFAULT_TILE_SIZES,
+    MAX_TILE_LEVELS,
+    parse_tile_sizes as _parse_tile_sizes,
+    resolve_tile_sizes,
+)
+from ..utils.geo_calc import calculate_polygon_metrics
+from ..utils.raster_io import compute_exg_index, read_raster_metadata
+log = get_logger("spartina_seg")
+BLOCK = 512
+KERNEL = 5
+@dataclass(frozen=True)
+class Level:
+    index: int
+    tile_size: int
+    windows: tuple[tuple[int, int, int, int], ...]
+@dataclass(frozen=True)
+class TileConf:
+    geometry: Polygon
+    confidence: float
+@dataclass
+class SegOutput:
+    planned_levels: list[dict]
+    skipped_levels: list[dict]
+    level_vector_paths: dict[int, str]
+    final_vector_path: str
+    manifest_path: str
+class SpartinaSegmenter:
+    def __init__(
+        self,
+        weights_path: Optional[str | Path] = None,
+        tile_size: Optional[int] = None,
+        overlap_rate: float = 0.15,
+        min_patch_area_m2: float = 10.0,
+        conf_threshold: float = 0.25,
+        device: Optional[str] = None,
+        enable_morphology: bool = True,
+        *,
+        tile_levels: Optional[int] = None,
+        tile_sizes: Optional[Sequence[int]] = None,
+        model_input_size: int = 1024,
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 21 页 / 共 60 页
+        area_crs: Optional[str] = None,
+    ):
+        if not 0.0 <= float(overlap_rate) < 1.0:
+            raise ValueError(f"切片重叠率必须位于 [0, 1)，当前为 {overlap_rate}")
+        if int(model_input_size) <= 0:
+            raise ValueError("模型输入尺寸必须大于 0")
+        self.weights_path = Path(weights_path) if weights_path else None
+        self.tile_sizes = resolve_tile_sizes(
+            tile_levels=tile_levels,
+            tile_sizes=tile_sizes,
+            tile_size=tile_size,
+        )
+        self.tile_size = self.tile_sizes[0]
+        self.overlap_rate = float(overlap_rate)
+        self.min_patch_area_m2 = float(min_patch_area_m2)
+        self.conf_threshold = float(conf_threshold)
+        self.device = device
+        self.enable_morphology = enable_morphology
+        self.model_input_size = int(model_input_size)
+        self.area_crs = area_crs
+        self._model = None
+        self.last_output: Optional[SegOutput] = None
+        if self.weights_path and self.weights_path.exists():
+            log.info("加载 YOLO-Seg 分割模型: '{}'", self.weights_path)
+            try:
+                from ultralytics import YOLO
+                self._model = YOLO(str(self.weights_path))
+                log.info("YOLO-Seg 模型加载成功，模型类别: {}", getattr(self._model, "names", {}))
+            except Exception as exc:
+                log.warning("YOLO 模型加载异常: {}，将降级为光谱指数(EXG)启发式引擎", exc)
+        else:
+            log.info("未提供有效模型权重，系统采用可见光光谱指数(EXG)启发式分割引擎作为基线")
+    def _generate_windows(
+        self, width: int, height: int, tile_size: int
+    ) -> tuple[tuple[int, int, int, int], ...]:
+        if width <= 0 or height <= 0:
+            raise ValueError(f"影像尺寸必须为正数，当前为 {width}x{height}")
+        stride = max(1, int(round(tile_size * (1.0 - self.overlap_rate))))
+        windows: list[tuple[int, int, int, int]] = []
+        y = 0
+        while y < height:
+            y2 = min(y + tile_size, height)
+            x = 0
+            while x < width:
+                x2 = min(x + tile_size, width)
+                windows.append((x, y, x2, y2))
+                if x2 >= width:
+                    break
+                x += stride
+            if y2 >= height:
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 22 页 / 共 60 页
+                break
+            y += stride
+        return tuple(windows)
+    def plan_levels(self, width: int, height: int) -> tuple[list[Level], list[dict]]:
+        seen_windows: set[tuple[int, int, int, int]] = set()
+        levels: list[Level] = []
+        skipped: list[dict] = []
+        for index, size in enumerate(self.tile_sizes, start=1):
+            all_windows = self._generate_windows(width, height, size)
+            unique_windows = tuple(window for window in all_windows if window not in seen_windows)
+            seen_windows.update(unique_windows)
+            if not unique_windows:
+                skipped.append({"index": index, "tile_size": size, "reason": "与较小层级窗口完全等效"})
+                continue
+            levels.append(Level(index=index, tile_size=size, windows=unique_windows))
+        return levels, skipped
+    @staticmethod
+    def _unpad_mask(canvas_mask: np.ndarray, tile_shape: tuple[int, int]) -> np.ndarray:
+        tile_height, tile_width = int(tile_shape[0]), int(tile_shape[1])
+        if tile_height <= 0 or tile_width <= 0:
+            return np.zeros((max(tile_height, 0), max(tile_width, 0)), dtype=np.uint8)
+        canvas_height, canvas_width = canvas_mask.shape[:2]
+        gain = min(canvas_height / tile_height, canvas_width / tile_width)
+        content_height = min(canvas_height, max(1, int(round(tile_height * gain))))
+        content_width = min(canvas_width, max(1, int(round(tile_width * gain))))
+        offset_y = max(0, (canvas_height - content_height) // 2)
+        offset_x = max(0, (canvas_width - content_width) // 2)
+        content = canvas_mask[offset_y : offset_y + content_height, offset_x : offset_x + content_width]
+        if content.size == 0:
+            return np.zeros((tile_height, tile_width), dtype=np.uint8)
+        if content.shape == (tile_height, tile_width):
+            return content.astype(np.uint8, copy=False)
+        return cv2.resize(content, (tile_width, tile_height), interpolation=cv2.INTER_NEAREST)
+    def _seg_yolo(self, tile_bgr: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
+        tile_height, tile_width = tile_bgr.shape[:2]
+        if tile_height <= 0 or tile_width <= 0:
+            return np.zeros((tile_height, tile_width), dtype=np.uint8), None
+        if np.max(tile_bgr[:, :, 1]) < 20 and np.max(tile_bgr[:, :, 2]) < 20:
+            return np.zeros((tile_height, tile_width), dtype=np.uint8), None
+        results = self._model.predict(
+            source=tile_bgr,
+            conf=self.conf_threshold,
+            imgsz=self.model_input_size,
+            device=self.device,
+            verbose=False,
+        )
+        if not results or results[0].masks is None or len(results[0].masks) == 0:
+            return np.zeros((tile_height, tile_width), dtype=np.uint8), None
+        result = results[0]
+        canvas_mask = (result.masks.data > 0.5).any(dim=0).cpu().numpy().astype(np.uint8)
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 23 页 / 共 60 页
+        combined = self._unpad_mask(canvas_mask, (tile_height, tile_width))
+        confidence = None
+        if result.boxes is not None and len(result.boxes):
+            confidence = float(result.boxes.conf.max().item())
+        return combined, confidence
+    @staticmethod
+    def _seg_exg(tile_rgb: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
+        exg = compute_exg_index(tile_rgb)
+        threshold = float(np.mean(exg) + 0.85 * np.std(exg))
+        return (exg > threshold).astype(np.uint8), None
+    @staticmethod
+    def _to_uint8(tile: np.ndarray) -> np.ndarray:
+        if tile.dtype == np.uint8:
+            return tile
+        if np.issubdtype(tile.dtype, np.integer):
+            maximum = max(np.iinfo(tile.dtype).max, 1)
+            return np.clip(tile.astype(np.float32) * (255.0 / maximum), 0, 255).astype(np.uint8)
+        finite_max = float(np.nanmax(tile)) if tile.size else 0.0
+        scaled = tile * 255.0 if finite_max <= 1.0 else tile
+        return np.nan_to_num(np.clip(scaled, 0, 255), nan=0).astype(np.uint8)
+    @staticmethod
+    def _mask_profile(meta) -> dict:
+        return {
+            "driver": "GTiff",
+            "height": meta.height,
+            "width": meta.width,
+            "count": 1,
+            "dtype": "uint8",
+            "crs": meta.crs,
+            "transform": meta.transform,
+            "nodata": 0,
+            "tiled": True,
+            "blockxsize": BLOCK,
+            "blockysize": BLOCK,
+            "compress": "DEFLATE",
+            "BIGTIFF": "IF_SAFER",
+        }
+    def _close_by_block(self, source_path: Path, output_path: Path, meta) -> Path:
+        halo = KERNEL - 1
+        structure = np.ones((KERNEL, KERNEL), dtype=bool)
+        with (
+            rasterio.open(source_path) as source,
+            rasterio.open(output_path, "w", **self._mask_profile(meta)) as target,
+        ):
+            for _, core_window in source.block_windows(1):
+                x1 = max(0, int(core_window.col_off) - halo)
+                y1 = max(0, int(core_window.row_off) - halo)
+                x2 = min(meta.width, int(core_window.col_off + core_window.width) + halo)
+                y2 = min(meta.height, int(core_window.row_off + core_window.height) + halo)
+                expanded = Window(x1, y1, x2 - x1, y2 - y1)
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 24 页 / 共 60 页
+                closed = binary_closing(
+                    source.read(1, window=expanded).astype(bool), structure=structure
+                ).astype(np.uint8)
+                row_offset = int(core_window.row_off) - y1
+                col_offset = int(core_window.col_off) - x1
+                core = closed[
+                    row_offset : row_offset + int(core_window.height),
+                    col_offset : col_offset + int(core_window.width),
+                ]
+                target.write(core, 1, window=core_window)
+        return output_path
+    @staticmethod
+    def _polygonal(geometry):
+        if geometry.is_empty:
+            return None
+        if isinstance(geometry, (Polygon, MultiPolygon)):
+            return geometry
+        polygons = [
+            part for part in getattr(geometry, "geoms", ()) if isinstance(part, (Polygon, MultiPolygon))
+        ]
+        if not polygons:
+            return None
+        flattened = [
+            poly for part in polygons for poly in (part.geoms if isinstance(part, MultiPolygon) else [part])
+        ]
+        return MultiPolygon(flattened)
+    @staticmethod
+    def _tile_box(window: tuple[int, int, int, int], transform) -> Polygon:
+        x1, y1, x2, y2 = window
+        return Polygon(
+            [transform * (x1, y1), transform * (x2, y1), transform * (x2, y2), transform * (x1, y2)]
+        )
+    @staticmethod
+    def _conf_tree(confs: Sequence[TileConf]):
+        if not confs:
+            return None, []
+        return STRtree([item.geometry for item in confs]), list(confs)
+    @staticmethod
+    def _conf_at(geometry, tree, confs: Sequence[TileConf]) -> Optional[float]:
+        if tree is None:
+            return None
+        indexes = tree.query(geometry, predicate="intersects")
+        values = [
+            confs[int(index)].confidence
+            for index in indexes
+            if confs[int(index)].geometry.intersects(geometry)
+        ]
+        return max(values) if values else None
+    @staticmethod
+    def _bits_to_text(bitset: int) -> str:
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 25 页 / 共 60 页
+        return ",".join(str(index + 1) for index in range(MAX_TILE_LEVELS) if bitset & (1 << index))
+    def _fill_levels(self, patches: Sequence[InvasionPatch], provenance_path: Path) -> None:
+        if not patches:
+            return
+        geometries = [patch.polygon_geo for patch in patches]
+        tree = STRtree(geometries)
+        bitsets = [0] * len(geometries)
+        with rasterio.open(provenance_path) as provenance:
+            for _, block_window in provenance.block_windows(1):
+                block_geometry = box(*window_bounds(block_window, provenance.transform))
+                candidate_indexes = tree.query(block_geometry, predicate="intersects")
+                if not len(candidate_indexes):
+                    continue
+                values = provenance.read(1, window=block_window)
+                if not values.any():
+                    continue
+                block_transform = window_transform(block_window, provenance.transform)
+                for raw_index in candidate_indexes:
+                    index = int(raw_index)
+                    inside = geometry_mask(
+                        [mapping(geometries[index])],
+                        out_shape=values.shape,
+                        transform=block_transform,
+                        invert=True,
+                    )
+                    covered = values[inside]
+                    if covered.size:
+                        bitsets[index] |= int(np.bitwise_or.reduce(covered, initial=0))
+        for patch, bitset in zip(patches, bitsets):
+            patch.properties["src_lvls"] = self._bits_to_text(bitset)
+    def _polygonize(
+        self,
+        mask_path: Path,
+        meta,
+        *,
+        source_levels: Optional[str] = None,
+        confs: Sequence[TileConf] = (),
+    ) -> List[InvasionPatch]:
+        conf_tree_idx, conf_items = self._conf_tree(confs)
+        patches: list[InvasionPatch] = []
+        engine = "YOLO-Seg" if self._model is not None else "EXG-Baseline"
+        with rasterio.open(mask_path) as source:
+            for geom_dict, value in shapes(
+                rasterio.band(source, 1), mask=rasterio.band(source, 1), transform=source.transform
+            ):
+                if value != 1:
+                    continue
+                raw_geometry = shape(geom_dict)
+                if not raw_geometry.is_valid:
+                    raw_geometry = make_valid(raw_geometry)
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 26 页 / 共 60 页
+                raw_geometry = self._polygonal(raw_geometry)
+                if raw_geometry is None:
+                    continue
+                area_m2, perimeter_m, shape_index = calculate_polygon_metrics(
+                    raw_geometry,
+                    meta.crs,
+                    area_crs=self.area_crs,
+                )
+                if area_m2 < self.min_patch_area_m2:
+                    continue
+                confidence = self._conf_at(raw_geometry, conf_tree_idx, conf_items)
+                patches.append(
+                    InvasionPatch(
+                        patch_id=f"SP_{len(patches) + 1:04d}",
+                        species="互花米草 (Spartina alterniflora)",
+                        confidence=round(confidence or 0.0, 4),
+                        area_m2=round(area_m2, 2),
+                        area_hm2=round(area_m2 / 10000.0, 4),
+                        perimeter_m=round(perimeter_m, 2),
+                        polygon_geo=raw_geometry,
+                        properties={
+                            "shape_idx": round(shape_index, 3),
+                            "engine": engine,
+                            "src_lvls": source_levels or "",
+                            "conf_mode": "tile_max" if self._model is not None else "baseline",
+                        },
+                    )
+                )
+        return patches
+    def _union_levels(
+        self,
+        level_masks: Iterable[tuple[Level, Path]],
+        final_mask_path: Path,
+        provenance_path: Path,
+        meta,
+    ) -> None:
+        with (
+            rasterio.open(final_mask_path, "w+", **self._mask_profile(meta)) as final_mask,
+            rasterio.open(provenance_path, "w+", **self._mask_profile(meta)) as provenance,
+        ):
+            for level, level_mask_path in level_masks:
+                bit = 1 << (level.index - 1)
+                with rasterio.open(level_mask_path) as level_mask:
+                    for _, window in level_mask.block_windows(1):
+                        present = level_mask.read(1, window=window) > 0
+                        if not np.any(present):
+                            continue
+                        existing_mask = final_mask.read(1, window=window)
+                        existing_provenance = provenance.read(1, window=window)
+                        existing_mask[present] = 1
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 27 页 / 共 60 页
+                        existing_provenance[present] |= bit
+                        final_mask.write(existing_mask, 1, window=window)
+                        provenance.write(existing_provenance, 1, window=window)
+    def segment_image(
+        self,
+        image_path: str | Path,
+        output_dir: str | Path,
+        export_format: str = "shp",
+        aoi: Optional[str | Path] = None,
+        exclude_mask: Optional[str | Path] = None,
+        valid_mask: Optional[str | Path] = None,
+        reporter: Optional[Reporter] = None,
+    ) -> List[InvasionPatch]:
+        rep = ensure_reporter(reporter)
+        rep.stage("读取影像与规划切片")
+        image = Path(image_path)
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        meta = read_raster_metadata(image)
+        with rasterio.open(image) as source:
+            requested_extent = resolve_analysis_extent(
+                bounds=source.bounds,
+                crs=meta.crs,
+                aoi=aoi,
+                exclude_mask=exclude_mask,
+                valid_mask=valid_mask,
+            )
+        footprint = raster_data_footprint(image, target_crs=meta.crs)
+        analysis_extent = polygonal(requested_extent.intersection(footprint))
+        if analysis_extent is None:
+            raise ValueError("AOI 与影像有效观测区没有交集")
+        extent_path = save_analysis_extent(analysis_extent, meta.crs, output / "analysis_extent.geojson")
+        valid_area_hm2 = compute_valid_area_hm2(
+            image,
+            requested_extent,
+            meta.crs,
+            area_crs=self.area_crs,
+        )
+        levels, skipped_levels = self.plan_levels(meta.width, meta.height)
+        levels = [
+            Level(
+                level.index,
+                level.tile_size,
+                tuple(
+                    window
+                    for window in level.windows
+                    if box(
+                        *window_bounds(
+                            Window(window[0], window[1], window[2] - window[0], window[3] - window[1]),
+                            meta.transform,
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 28 页 / 共 60 页
+                        )
+                    ).intersects(analysis_extent)
+                ),
+            )
+            for level in levels
+        ]
+        levels = [level for level in levels if level.windows]
+        if not levels:
+            raise RuntimeError("分析范围内没有可执行的推理层级")
+        log.info(
+            "开始互花米草多层级解译: 输入='{}' 尺寸={}x{} GSD={:.3f}m "
+            "覆盖面积={:.2f}hm² 层级={} 模型输入={}px",
+            image.name,
+            meta.width,
+            meta.height,
+            meta.gsd_x_m,
+            meta.coverage_area_hm2,
+            [(level.index, level.tile_size, len(level.windows)) for level in levels],
+            self.model_input_size,
+        )
+        if skipped_levels:
+            log.info("跳过等效层级: {}", skipped_levels)
+        level_vector_paths: dict[int, str] = {}
+        level_masks: list[tuple[Level, Path]] = []
+        tile_confs: list[TileConf] = []
+        crs_wkt = meta.crs.to_wkt() if meta.crs else None
+        timings: dict[str, float] = {}
+        t_task = time.perf_counter()
+        with tempfile.TemporaryDirectory(prefix=f".{image.stem}_mhi_mask_", dir=output) as temp_dir_name:
+            temp_dir = Path(temp_dir_name)
+            with rasterio.open(image) as source:
+                bands_count = min(3, source.count)
+                read_indexes = list(range(1, bands_count + 1))
+                for level in levels:
+                    t_level = time.perf_counter()
+                    raw_mask_path = temp_dir / f"level_{level.index}_raw.tif"
+                    confs: list[TileConf] = []
+                    total_windows = len(level.windows)
+                    progress_step = max(1, total_windows // 10)
+                    rep.stage(
+                        f"米草分割 · 层级 {level.index}/{len(levels)}（{level.tile_size}px 窗口）",
+                        total=total_windows,
+                    )
+                    with rasterio.open(raw_mask_path, "w+", **self._mask_profile(meta)) as level_mask:
+                        for done, (x1, y1, x2, y2) in enumerate(level.windows, start=1):
+                            window = Window(x1, y1, x2 - x1, y2 - y1)
+                            tile = source.read(read_indexes, window=window)
+                            if bands_count < 3:
+                                tile = np.repeat(tile[:1], 3, axis=0)
+                            tile_rgb = self._to_uint8(np.transpose(tile[:3], (1, 2, 0)))
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 29 页 / 共 60 页
+                            if self._model is not None:
+                                tile_mask, confidence = self._seg_yolo(
+                                    cv2.cvtColor(tile_rgb, cv2.COLOR_RGB2BGR)
+                                )
+                            else:
+                                tile_mask, confidence = self._seg_exg(tile_rgb)
+                            rep.advance(done, total_windows)
+                            if done % progress_step == 0 or done == total_windows:
+                                log.info(
+                                    "层级 {} 进度: {}/{} 窗口, 已用 {:.1f}s",
+                                    level.index,
+                                    done,
+                                    total_windows,
+                                    time.perf_counter() - t_level,
+                                )
+                            if not np.any(tile_mask):
+                                continue
+                            existing = level_mask.read(1, window=window)
+                            np.maximum(existing, tile_mask, out=existing)
+                            level_mask.write(existing, 1, window=window)
+                            if confidence is not None:
+                                confs.append(
+                                    TileConf(
+                                        geometry=self._tile_box((x1, y1, x2, y2), meta.transform),
+                                        confidence=confidence,
+                                    )
+                                )
+                    timings[f"level_{level.index}_inference"] = time.perf_counter() - t_level
+                    rep.stage(f"层级 {level.index}/{len(levels)} · 形态学修复与矢量化")
+                    t_morph = time.perf_counter()
+                    processed_mask_path = raw_mask_path
+                    if self.enable_morphology:
+                        processed_mask_path = self._close_by_block(
+                            raw_mask_path, temp_dir / f"level_{level.index}_closed.tif", meta
+                        )
+                    timings[f"level_{level.index}_morphology"] = time.perf_counter() - t_morph
+                    t_vector = time.perf_counter()
+                    level_masks.append((level, processed_mask_path))
+                    tile_confs.extend(confs)
+                    level_patches = self._polygonize(
+                        processed_mask_path, meta, source_levels=str(level.index), confs=confs
+                    )
+                    level_patches = clip_invasion_patches(
+                        level_patches,
+                        analysis_extent,
+                        meta.crs,
+                        min_area_m2=self.min_patch_area_m2,
+                        area_crs=self.area_crs,
+                    )
+                    saved_level_path = export_invasion_patches(
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 30 页 / 共 60 页
+                        level_patches,
+                        output / f"{image.stem}_spartina_level_{level.index}",
+                        crs_wkt=crs_wkt,
+                        export_format=export_format,
+                    )
+                    level_vector_paths[level.index] = str(saved_level_path)
+                    timings[f"level_{level.index}_vectorize_export"] = time.perf_counter() - t_vector
+                    log.info(
+                        "层级 {} 完成: context={}px 窗口={} 输出斑块={} "
+                        "耗时: 推理={:.1f}s 形态学={:.1f}s 矢量化导出={:.1f}s",
+                        level.index,
+                        level.tile_size,
+                        len(level.windows),
+                        len(level_patches),
+                        timings[f"level_{level.index}_inference"],
+                        timings[f"level_{level.index}_morphology"],
+                        timings[f"level_{level.index}_vectorize_export"],
+                    )
+            rep.stage("合并层级与最终矢量化")
+            final_mask_path = temp_dir / "final_mask.tif"
+            provenance_path = temp_dir / "final_provenance.tif"
+            t_merge = time.perf_counter()
+            self._union_levels(level_masks, final_mask_path, provenance_path, meta)
+            timings["merge_masks"] = time.perf_counter() - t_merge
+            t_final = time.perf_counter()
+            final_patches = self._polygonize(final_mask_path, meta, confs=tile_confs)
+            final_patches = clip_invasion_patches(
+                final_patches,
+                analysis_extent,
+                meta.crs,
+                min_area_m2=self.min_patch_area_m2,
+                area_crs=self.area_crs,
+            )
+            timings["final_vectorize"] = time.perf_counter() - t_final
+            t_levels = time.perf_counter()
+            self._fill_levels(final_patches, provenance_path)
+            timings["final_source_levels"] = time.perf_counter() - t_levels
+            rep.stage("导出米草成果")
+            t_export = time.perf_counter()
+            saved_final_path = export_invasion_patches(
+                final_patches,
+                output / f"{image.stem}_spartina",
+                crs_wkt=crs_wkt,
+                export_format=export_format,
+            )
+            timings["final_export"] = time.perf_counter() - t_export
+        timings["total"] = time.perf_counter() - t_task
+        total_area_hm2 = sum(item.area_hm2 for item in final_patches)
+        ratio = total_area_hm2 / max(valid_area_hm2, 1e-9) * 100.0
+        manifest_path = output / f"{image.stem}_spartina_manifest.json"
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 31 页 / 共 60 页
+        analysis_extent_path=str(extent_path),
+        area_crs=area_crs,
+        invasion_patch_count=len(patches),
+        invasion_total_area_hm2=round(sum(patch.area_hm2 for patch in patches), 6),
+        invasion_ratio_percent=round(sum(patch.area_hm2 for patch in patches) / valid_area_hm2 * 100.0, 4)
+        if valid_area_hm2 > 0
+        else 0.0,
+        vector_paths={
+            "invasion_spartina": artifacts.final_vector_path,
+            "invasion_manifest": artifacts.manifest_path,
+        },
+        elapsed_seconds=round(time.time() - started, 2),
+    )
+    manifest = create_run_manifest(
+        output_dir=output,
+        operation="invasion",
+        summary=summary,
+        config=config,
+        artifacts={"invasion": [artifacts.final_vector_path], "metadata": [artifacts.manifest_path]},
+        analysis_extent=extent_path,
+        processing={
+            "config": config.model_dump(mode="json"),
+            "weights": str(weights_path or config.invasion.weights),
+            "area_crs": area_crs,
+        },
+    )
+    save_run_manifest(output, manifest)
+    if run_qc_enabled:
+        rep.stage("成果质检")
+        qc = run_qc(output, full=False)
+        summary.qc_status = qc.status
+        manifest["summary"] = summary.__dict__
+        manifest["qc"] = qc.to_dict()
+        manifest["status"] = "succeeded" if qc.is_valid else "failed"
+        save_run_manifest(output, manifest)
+        if not qc.is_valid:
+            raise RuntimeError(f"米草成果 QC 未通过: {qc.report_path}")
+    return summary
+from __future__ import annotations
+import time
+from pathlib import Path
+from typing import Optional
+from ..analysis.quality import run_qc
+from ..analysis.results import create_run_manifest, save_run_manifest
+from ..config import MhiAppConfig
+from ..contracts import RunSummary
+from ..invasion.segmenter import SpartinaSegmenter
+from ..progress import Reporter, ensure_reporter
+from ..report.renderer import EcologicalReportRenderer
+from .infer import run_single_inference
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 32 页 / 共 60 页
+def run_assessment(
+    image_path: str | Path,
+    output_dir: str | Path,
+    config: MhiAppConfig,
+    *,
+    weights_path: Optional[str | Path] = None,
+    invasion_weights: Optional[str | Path] = None,
+    tile_size: int | None = None,
+    inv_scale: dict | None = None,
+    export_format: str = "shp",
+    run_id: str | None = None,
+    aoi: str | Path | None = None,
+    exclude_mask: str | Path | None = None,
+    valid_mask: str | Path | None = None,
+    area_crs: str | None = None,
+    run_qc_enabled: bool = True,
+    reporter: Reporter | None = None,
+) -> RunSummary:
+    rep = ensure_reporter(reporter)
+    started = time.time()
+    image = Path(image_path)
+    output = Path(output_dir)
+    rep.overall(0, 3, "单木识别与冠幅量化")
+    summary = run_single_inference(
+        image_path=image,
+        output_dir=output,
+        config=config,
+        weights_path=weights_path,
+        tile_size=tile_size,
+        export_format=export_format,
+        run_id=run_id,
+        aoi=aoi,
+        exclude_mask=exclude_mask,
+        valid_mask=valid_mask,
+        area_crs=area_crs,
+        run_qc_enabled=False,
+        write_manifest=False,
+        reporter=rep,
+    )
+    rep.overall(1, 3, "互花米草斑块识别")
+    scale_options = inv_scale or {
+        "tile_sizes": config.invasion.tile_sizes,
+        "tile_levels": None if config.invasion.tile_sizes else config.invasion.tile_levels,
+        "model_input_size": config.invasion.model_input_size,
+        "overlap_rate": config.invasion.overlap_rate,
+    }
+    segmenter = SpartinaSegmenter(
+        weights_path=invasion_weights or config.invasion.weights,
+        min_patch_area_m2=config.invasion.min_patch_area_m2,
+        conf_threshold=config.invasion.conf_threshold,
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 33 页 / 共 60 页
+        area_crs=area_crs,
+        **scale_options,
+    )
+    patches = segmenter.segment_image(
+        image,
+        output,
+        export_format=export_format,
+        aoi=aoi,
+        exclude_mask=exclude_mask,
+        valid_mask=valid_mask,
+        reporter=rep,
+    )
+    rep.overall(2, 3, "生成报告与质检")
+    rep.stage("生成综合评估报告")
+    summary.invasion_patch_count = len(patches)
+    summary.invasion_total_area_hm2 = round(sum(patch.area_hm2 for patch in patches), 6)
+    if segmenter.last_output:
+        summary.vector_paths["invasion_spartina"] = segmenter.last_output.final_vector_path
+        summary.vector_paths["invasion_manifest"] = segmenter.last_output.manifest_path
+    if summary.valid_area_hm2 and summary.valid_area_hm2 > 0:
+        summary.invasion_ratio_percent = round(
+            summary.invasion_total_area_hm2 / summary.valid_area_hm2 * 100.0, 4
+        )
+    summary.elapsed_seconds = round(time.time() - started, 2)
+    report_path = output / f"{image.stem}_ecological_assessment.md"
+    EcologicalReportRenderer.render_markdown_report(
+        summaries=[summary],
+        report_file=report_path,
+        total_elapsed_seconds=summary.elapsed_seconds,
+        title=f"样区生态健康与营造林综合评估报告 - {image.stem}",
+    )
+    artifacts = {
+        "trees": [summary.vector_paths["vector"]],
+        "tables": [summary.vector_paths["csv"]],
+        "reports": [report_path],
+    }
+    if summary.vector_paths.get("invasion_spartina"):
+        artifacts["invasion"] = [summary.vector_paths["invasion_spartina"]]
+    manifest = create_run_manifest(
+        output_dir=output,
+        operation="assess",
+        summary=summary,
+        config=config,
+        artifacts=artifacts,
+        analysis_extent=summary.analysis_extent_path,
+        processing={"config": config.model_dump(mode="json"), "area_crs": area_crs},
+    )
+    save_run_manifest(output, manifest)
+    if run_qc_enabled:
+        rep.stage("成果质检")
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 34 页 / 共 60 页
+        qc = run_qc(output, full=False)
+        summary.qc_status = qc.status
+        manifest["summary"] = summary.__dict__
+        manifest["qc"] = qc.to_dict()
+        manifest["status"] = "succeeded" if qc.is_valid else "failed"
+        save_run_manifest(output, manifest)
+        if not qc.is_valid:
+            raise RuntimeError(f"综合评估成果 QC 未通过: {qc.report_path}")
+    rep.overall(3, 3, "完成")
+    return summary
+from __future__ import annotations
+import datetime
+import shutil
+import time
+from pathlib import Path
+from typing import List, Optional
+import pandas as pd
+from ..analysis.quality import run_qc
+from ..analysis.results import (
+    BATCH_MANIFEST,
+    RUN_MANIFEST,
+    create_run_manifest,
+    file_fingerprint,
+    processing_fingerprint,
+    read_json,
+    save_run_manifest,
+    write_json,
+)
+from ..config import MhiAppConfig
+from ..contracts import RunSummary
+from ..invasion.segmenter import SpartinaSegmenter
+from ..log import get_logger
+from ..progress import Reporter, ensure_reporter
+from ..report.renderer import EcologicalReportRenderer
+from .infer import run_single_inference
+log = get_logger("pipeline_batch")
+def _load_ledger(path: Path) -> dict | None:
+    return read_json(path) if path.exists() else None
+def _summary_from_task(task: dict) -> RunSummary | None:
+    manifest = Path(task.get("run_manifest", ""))
+    if not manifest.exists():
+        return None
+    payload = read_json(manifest).get("summary")
+    return RunSummary(**payload) if payload else None
+def _swap_prefix(value, old: str, new: str):
+    if isinstance(value, str):
+        return value.replace(old, new)
+    if isinstance(value, list):
+        return [_swap_prefix(item, old, new) for item in value]
+    if isinstance(value, dict):
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 35 页 / 共 60 页
+        return {key: _swap_prefix(item, old, new) for key, item in value.items()}
+    return value
+def run_batch_inference(
+    input_dir: str | Path,
+    output_dir: str | Path,
+    config: MhiAppConfig,
+    *,
+    check_invasion: bool = False,
+    invasion_weights: Optional[str | Path] = None,
+    inv_scale: Optional[dict] = None,
+    min_inv_area: Optional[float] = None,
+    file_glob: str = "*.tif",
+    export_format: str = "shp",
+    generate_report: bool = True,
+    run_id: Optional[str] = None,
+    resume: bool = False,
+    retry_failed: bool = False,
+    force: bool = False,
+    run_qc_enabled: bool = True,
+    aoi: Optional[str | Path] = None,
+    exclude_mask: Optional[str | Path] = None,
+    valid_mask: Optional[str | Path] = None,
+    area_crs: Optional[str] = None,
+    reporter: Optional[Reporter] = None,
+) -> List[RunSummary]:
+    rep = ensure_reporter(reporter)
+    rep.stage("扫描影像与校验批处理账本")
+    if resume and retry_failed:
+        raise ValueError("--resume 与 --retry-failed 不能同时使用")
+    started = time.time()
+    source_dir, output = Path(input_dir), Path(output_dir)
+    if not source_dir.exists():
+        raise FileNotFoundError(f"找不到输入目录: {source_dir}")
+    images = sorted(path for path in source_dir.glob(file_glob) if path.is_file())
+    if not images:
+        images = sorted(path for path in source_dir.glob("*.tiff") if path.is_file())
+    if not images:
+        raise ValueError(f"目录中没有匹配 {file_glob} 的影像: {source_dir}")
+    ledger_path = output / BATCH_MANIFEST
+    ledger = _load_ledger(ledger_path)
+    if output.exists() and any(output.iterdir()) and ledger is None and not force:
+        raise FileExistsError("输出目录非空且无 batch.json；请使用 --resume/--retry-failed 或明确 --force")
+    if (resume or retry_failed) and ledger is None:
+        raise FileNotFoundError("未找到可恢复的 batch.json；请先执行新的批处理")
+    if ledger is not None and not (resume or retry_failed or force):
+        raise FileExistsError("输出目录已有批处理账本；请使用 --resume、--retry-failed 或 --force")
+    output.mkdir(parents=True, exist_ok=True)
+    batch_id = run_id or f"batch_{datetime.datetime.now():%Y%m%d_%H%M%S}"
+    ledger = ledger or {
+        "schema_version": "1.0",
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 36 页 / 共 60 页
+        "batch_id": batch_id,
+        "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "config": config.model_dump(mode="json"),
+        "tasks": [],
+    }
+    previous = {item["image"]: item for item in ledger.get("tasks", [])}
+    tasks_by_image = {}
+    detection_weights = Path(config.detection.weights) if config.detection.weights else None
+    inv_weights_file = Path(invasion_weights or config.invasion.weights or "") if check_invasion else None
+    weights_fingerprint = {
+        "detection": file_fingerprint(detection_weights)
+        if detection_weights and detection_weights.is_file()
+        else str(detection_weights),
+        "invasion": file_fingerprint(inv_weights_file)
+        if inv_weights_file and inv_weights_file.is_file()
+        else str(inv_weights_file),
+    }
+    for image in images:
+        fingerprint = processing_fingerprint(
+            image,
+            config,
+            check_invasion=check_invasion,
+            export_format=export_format,
+            area_crs=area_crs,
+            aoi=str(aoi),
+            exclude_mask=str(exclude_mask),
+            valid_mask=str(valid_mask),
+            weights=weights_fingerprint,
+        )
+        prior = previous.get(str(image.resolve())) or previous.get(str(image))
+        status = prior.get("status") if prior else None
+        artifact_ok = bool(prior and prior.get("run_manifest") and Path(prior["run_manifest"]).exists())
+        should_run = (
+            force
+            or (not resume and not retry_failed)
+            or (
+                resume
+                and (status != "succeeded" or prior.get("fingerprint") != fingerprint or not artifact_ok)
+            )
+            or (retry_failed and status == "failed")
+        )
+        tasks_by_image[image] = (fingerprint, prior, bool(should_run), status)
+    spartina_segmenter = None
+    if check_invasion and any(item[2] for item in tasks_by_image.values()):
+        rep.stage("加载米草分割模型")
+        spartina_segmenter = SpartinaSegmenter(
+            weights_path=invasion_weights or config.invasion.weights,
+            min_patch_area_m2=(
+                min_inv_area if min_inv_area is not None else config.invasion.min_patch_area_m2
+            ),
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 37 页 / 共 60 页
+            conf_threshold=config.invasion.conf_threshold,
+            area_crs=area_crs,
+            **(
+                inv_scale
+                or {
+                    "tile_sizes": config.invasion.tile_sizes,
+                    "tile_levels": None if config.invasion.tile_sizes else config.invasion.tile_levels,
+                    "model_input_size": config.invasion.model_input_size,
+                    "overlap_rate": config.invasion.overlap_rate,
+                }
+            ),
+        )
+    summaries: List[RunSummary] = []
+    for index, image in enumerate(images, 1):
+        rep.overall(index - 1, len(images), f"第 {index}/{len(images)} 景：{image.name}")
+        fingerprint, prior, should_run, prior_status = tasks_by_image[image]
+        target = output / image.stem
+        if not should_run:
+            summary = _summary_from_task(prior) if prior and prior_status == "succeeded" else None
+            if summary is not None:
+                summaries.append(summary)
+            continue
+        log.info(">>> 正在处理第 [{}/{}] 景影像: '{}'", index, len(images), image.name)
+        partial = output / f".{image.stem}.partial"
+        if partial.exists():
+            shutil.rmtree(partial)
+        task = {
+            "image": str(image.resolve()),
+            "name": image.name,
+            "output_dir": image.stem,
+            "fingerprint": fingerprint,
+            "status": "running",
+            "attempts": int(prior.get("attempts", 0) if prior else 0) + 1,
+            "started_at": datetime.datetime.now().isoformat(timespec="seconds"),
+            "elapsed_seconds": None,
+            "error": None,
+            "run_manifest": None,
+            "qc_status": None,
+        }
+        ledger["tasks"] = [item for item in ledger.get("tasks", []) if Path(item["image"]).name != image.name]
+        ledger["tasks"].append(task)
+        write_json(ledger_path, ledger)
+        task_started = time.time()
+        try:
+            summary = run_single_inference(
+                image_path=image,
+                output_dir=partial,
+                config=config,
+                export_format=export_format,
+                run_id=f"{ledger['batch_id']}:{image.stem}",
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 38 页 / 共 60 页
+                aoi=aoi,
+                exclude_mask=exclude_mask,
+                valid_mask=valid_mask,
+                area_crs=area_crs,
+                run_qc_enabled=False,
+                reporter=rep,
+            )
+            if check_invasion and spartina_segmenter is not None:
+                patches = spartina_segmenter.segment_image(
+                    image,
+                    partial,
+                    export_format=export_format,
+                    aoi=aoi,
+                    exclude_mask=exclude_mask,
+                    valid_mask=valid_mask,
+                    reporter=rep,
+                )
+                summary.invasion_patch_count = len(patches)
+                summary.invasion_total_area_hm2 = round(sum(patch.area_hm2 for patch in patches), 6)
+                summary.invasion_ratio_percent = (
+                    round(
+                        summary.invasion_total_area_hm2 / summary.valid_area_hm2 * 100.0,
+                        4,
+                    )
+                    if summary.valid_area_hm2
+                    else 0.0
+                )
+                if spartina_segmenter.last_output:
+                    summary.vector_paths["invasion_spartina"] = (
+                        spartina_segmenter.last_output.final_vector_path
+                    )
+                    summary.vector_paths["invasion_manifest"] = spartina_segmenter.last_output.manifest_path
+            if run_qc_enabled:
+                rep.stage("单景成果质检")
+                qc = run_qc(partial, full=False)
+                summary.qc_status = qc.status
+                if not qc.is_valid:
+                    raise RuntimeError(f"成果 QC 未通过: {qc.report_path}")
+            else:
+                summary.qc_status = "skipped"
+            artifacts = {"trees": [summary.vector_paths["vector"]], "tables": [summary.vector_paths["csv"]]}
+            if "invasion_spartina" in summary.vector_paths:
+                artifacts["invasion"] = [summary.vector_paths["invasion_spartina"]]
+            if summary.vector_paths.get("invasion_manifest"):
+                artifacts["metadata"] = [summary.vector_paths["invasion_manifest"]]
+            manifest = create_run_manifest(
+                output_dir=partial,
+                operation="batch_scene",
+                summary=summary,
+                config=config,
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 39 页 / 共 60 页
+                artifacts=artifacts,
+                analysis_extent=summary.analysis_extent_path,
+                processing={
+                    "config": config.model_dump(mode="json"),
+                    "area_crs": area_crs,
+                    "fingerprint": fingerprint,
+                },
+                qc=qc.to_dict() if run_qc_enabled else {},
+            )
+            save_run_manifest(partial, manifest)
+            if target.exists():
+                shutil.rmtree(target)
+            partial.replace(target)
+            summary.vector_paths = {
+                key: str(target / Path(value).relative_to(partial))
+                for key, value in summary.vector_paths.items()
+            }
+            if summary.analysis_extent_path:
+                summary.analysis_extent_path = str(
+                    target / Path(summary.analysis_extent_path).relative_to(partial)
+                )
+            inv_manifest = summary.vector_paths.get("invasion_manifest")
+            if inv_manifest:
+                invasion_manifest = Path(inv_manifest)
+                if invasion_manifest.exists():
+                    write_json(
+                        invasion_manifest,
+                        _swap_prefix(read_json(invasion_manifest), str(partial), str(target)),
+                    )
+            if run_qc_enabled:
+                qc.source = str(target)
+                for field in ("report_path", "review_path"):
+                    value = getattr(qc, field)
+                    if value:
+                        setattr(qc, field, str(target / Path(value).relative_to(partial)))
+                manifest["qc"] = qc.to_dict()
+                write_json(target / "qc" / "qc_report.json", qc.to_dict())
+                qc_markdown = target / "qc" / "qc_report.md"
+                if qc_markdown.exists():
+                    qc_markdown.write_text(
+                        qc_markdown.read_text(encoding="utf-8").replace(str(partial), str(target)),
+                        encoding="utf-8",
+                    )
+            manifest["summary"] = summary.__dict__
+            save_run_manifest(target, manifest)
+            task.update(
+                {
+                    "status": "succeeded",
+                    "elapsed_seconds": round(time.time() - task_started, 2),
+                    "run_manifest": str(target / RUN_MANIFEST),
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 40 页 / 共 60 页
+                    "qc_status": summary.qc_status,
+                }
+            )
+            summaries.append(summary)
+        except Exception as exc:
+            log.exception("处理影像 '{}' 失败: {}", image.name, exc)
+            task.update(
+                {
+                    "status": "failed",
+                    "elapsed_seconds": round(time.time() - task_started, 2),
+                    "error": str(exc),
+                }
+            )
+            if partial.exists():
+                shutil.rmtree(partial)
+        ledger["tasks"] = [item for item in ledger["tasks"] if Path(item["image"]).name != image.name] + [
+            task
+        ]
+        ledger["updated_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+        write_json(ledger_path, ledger)
+    rep.overall(len(images), len(images), "全部影像已处理")
+    rep.stage("汇总统计与报告")
+    elapsed_all = round(time.time() - started, 2)
+    if summaries:
+        pd.DataFrame(
+            [
+                {
+                    "image_name": item.image_name,
+                    "coverage_area_hm2": item.coverage_area_hm2,
+                    "valid_area_hm2": item.valid_area_hm2,
+                    "tree_count": item.tree_count,
+                    "tree_density_per_hm2": item.tree_density_per_hm2,
+                    "avg_crown_area_m2": item.tree_crown_summary.get("avg_crown_area_m2"),
+                    "canopy_cover_pct": item.tree_crown_summary.get("canopy_cover_percent"),
+                    "invasion_patch_count": item.invasion_patch_count,
+                    "invasion_total_area_hm2": item.invasion_total_area_hm2,
+                    "invasion_ratio_pct": item.invasion_ratio_percent,
+                    "qc_status": item.qc_status,
+                    "elapsed_seconds": item.elapsed_seconds,
+                }
+                for item in summaries
+            ]
+        ).to_csv(output / "batch_summary.csv", index=False, encoding="utf-8-sig")
+        if generate_report:
+            EcologicalReportRenderer.render_markdown_report(
+                summaries,
+                output / "红树林综合生长监测与入侵识别数据处理报告.md",
+                elapsed_all,
+                title="红树林综合生长监测与入侵识别数据处理报告",
+            )
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 41 页 / 共 60 页
+    failed = [task for task in ledger["tasks"] if task["status"] == "failed"]
+    log.info(
+        "批量任务结束: 成功={} 失败={} 总任务={} 耗时={:.2f}s",
+        len(summaries),
+        len(failed),
+        len(images),
+        elapsed_all,
+    )
+    return summaries
+from __future__ import annotations
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Optional
+from ..config import MhiAppConfig, load_config
+from ..progress import Reporter, ensure_reporter
+from .requests import (
+    AssessRequest,
+    BaseRequest,
+    BatchRequest,
+    CompareRequest,
+    EvaluateRequest,
+    InferRequest,
+    InfoRequest,
+    InspectRequest,
+    InvasionRequest,
+    PackageRequest,
+    QcRequest,
+    SummarizeRequest,
+)
+from .tuning import build_effective_config
+QC_LABELS = {"passed": "通过", "warnings": "通过（有警告）", "failed": "未通过", "skipped": "已跳过"}
+@dataclass
+class TaskResult:
+    operation: str
+    ok: bool = True
+    exit_code: int = 0
+    payload: dict[str, Any] = field(default_factory=dict)
+    highlights: list[dict[str, str]] = field(default_factory=list)
+    output_dir: Optional[str] = None
+    qc_status: Optional[str] = None
+    raw: Any = None
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "operation": self.operation,
+            "ok": self.ok,
+            "exit_code": self.exit_code,
+            "payload": self.payload,
+            "highlights": self.highlights,
+            "output_dir": self.output_dir,
+            "qc_status": self.qc_status,
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 42 页 / 共 60 页
+        }
+def _h(label: str, value: Any) -> dict[str, str]:
+    return {"label": label, "value": str(value)}
+def qc_label(status: Optional[str]) -> str:
+    return QC_LABELS.get(status or "skipped", status or "未执行")
+def _config(request: BaseRequest, base: Optional[MhiAppConfig]) -> MhiAppConfig:
+    return build_effective_config(base or load_config(request.config_file), request)
+def _scope(request: Any) -> dict[str, Any]:
+    return {
+        "aoi": request.aoi,
+        "exclude_mask": request.exclude_mask,
+        "valid_mask": request.valid_mask,
+        "area_crs": request.area_crs,
+    }
+def _tree_highlights(summary) -> list[dict[str, str]]:
+    return [
+        _h("影像", summary.image_name),
+        _h("有效分析面积", f"{summary.valid_area_hm2 or 0:.4f} hm²"),
+        _h("检出植株", f"{summary.tree_count:,} 株"),
+        _h("平均种植密度", f"{summary.tree_density_per_hm2 or 0:.2f} 株/hm²"),
+        _h("林冠覆盖率", f"{summary.tree_crown_summary.get('canopy_cover_percent', '-')} %"),
+    ]
+def _inv_highlights(summary) -> list[dict[str, str]]:
+    return [
+        _h("米草斑块数", f"{summary.invasion_patch_count} 个"),
+        _h("米草面积", f"{summary.invasion_total_area_hm2:.4f} hm²"),
+        _h("占有效区比例", f"{summary.invasion_ratio_percent:.2f} %"),
+    ]
+def _inspect(req: InspectRequest, run_id, rep: Reporter, base) -> TaskResult:
+    from ..analysis.results import write_json
+    from ..pipeline.preflight import inspect_image
+    rep.stage("检查影像与运行环境")
+    report = inspect_image(
+        req.image,
+        weights_path=req.weights,
+        output_dir=req.output or None,
+        full=req.full,
+        max_nodata_ratio=req.max_nodata,
+    )
+    payload = report.to_dict()
+    if req.output:
+        destination = Path(req.output)
+        destination.mkdir(parents=True, exist_ok=True)
+        write_json(destination / "inspect_report.json", payload)
+        lines = [
+            f"# 影像预检报告: {Path(req.image).name}",
+            "",
+            f"- 状态: {'通过' if report.is_valid else '失败'}",
+            f"- 扫描模式: {report.scan_mode}",
+            f"- 覆盖面积: {report.coverage_area_hm2:.4f} hm²",
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 43 页 / 共 60 页
+            f"- 有效面积估算: {report.valid_area_hm2:.4f} hm²",
+            "",
+            "## 问题",
+        ]
+        lines.extend(f"- **{item.severity}** [{item.component}] {item.message}" for item in report.issues)
+        (destination / "inspect_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    ok = report.is_valid and not (req.strict and bool(report.issues))
+    highlights = [
+        _h("体检结论", "通过" if report.is_valid else "未通过"),
+        _h("影像尺寸", f"{report.width} × {report.height} 像素"),
+        _h("地面分辨率", f"{report.gsd_x:.4f} m"),
+        _h("覆盖面积", f"{report.coverage_area_hm2:.4f} hm²"),
+        _h("有效面积估算", f"{report.valid_area_hm2:.4f} hm²"),
+        _h("无数据区比例", f"{report.nodata_ratio:.1%}"),
+        _h("提示事项", f"{len(report.issues)} 条"),
+    ]
+    return TaskResult("inspect", ok, 0 if ok else 1, payload, highlights, req.output, None, raw=report)
+def _infer(req: InferRequest, run_id, rep: Reporter, base) -> TaskResult:
+    from ..pipeline.infer import run_single_inference
+    summary = run_single_inference(
+        image_path=req.image,
+        output_dir=req.output,
+        config=_config(req, base),
+        export_format=req.export_format,
+        run_id=run_id,
+        run_qc_enabled=req.run_qc,
+        reporter=rep,
+        **_scope(req),
+    )
+    highlights = _tree_highlights(summary) + [_h("质检状态", qc_label(summary.qc_status))]
+    return TaskResult(
+        "infer", True, 0, asdict(summary), highlights, req.output, summary.qc_status, raw=summary
+    )
+def _invasion(req: InvasionRequest, run_id, rep: Reporter, base) -> TaskResult:
+    from ..pipeline.invasion import run_invasion
+    summary = run_invasion(
+        req.image,
+        req.output,
+        _config(req, base),
+        export_format=req.export_format,
+        run_id=run_id,
+        run_qc_enabled=req.run_qc,
+        reporter=rep,
+        **_scope(req),
+    )
+    highlights = [
+        _h("影像", summary.image_name),
+        _h("有效分析面积", f"{summary.valid_area_hm2 or 0:.4f} hm²"),
+    ]
+    highlights += _inv_highlights(summary) + [_h("质检状态", qc_label(summary.qc_status))]
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 44 页 / 共 60 页
+    return TaskResult(
+        "invasion", True, 0, asdict(summary), highlights, req.output, summary.qc_status, raw=summary
+    )
+def _assess(req: AssessRequest, run_id, rep: Reporter, base) -> TaskResult:
+    from ..pipeline.assess import run_assessment
+    summary = run_assessment(
+        req.image,
+        req.output,
+        _config(req, base),
+        export_format=req.export_format,
+        run_id=run_id,
+        run_qc_enabled=req.run_qc,
+        reporter=rep,
+        **_scope(req),
+    )
+    highlights = _tree_highlights(summary) + _inv_highlights(summary)
+    highlights.append(_h("质检状态", qc_label(summary.qc_status)))
+    return TaskResult(
+        "assess", True, 0, asdict(summary), highlights, req.output, summary.qc_status, raw=summary
+    )
+def _batch(req: BatchRequest, run_id, rep: Reporter, base) -> TaskResult:
+    from ..analysis.results import read_json
+    from ..pipeline.batch import run_batch_inference
+    summaries = run_batch_inference(
+        input_dir=req.input_dir,
+        output_dir=req.output,
+        config=_config(req, base),
+        check_invasion=req.check_invasion,
+        file_glob=req.file_glob,
+        export_format=req.export_format,
+        generate_report=req.generate_report,
+        run_id=run_id,
+        resume=req.resume,
+        retry_failed=req.retry_failed,
+        force=req.force,
+        run_qc_enabled=req.run_qc,
+        reporter=rep,
+        **_scope(req),
+    )
+    ledger = read_json(Path(req.output) / "batch.json")
+    failed = [task for task in ledger.get("tasks", []) if task.get("status") == "failed"]
+    payload = {
+        "batch_id": ledger.get("batch_id"),
+        "succeeded": len(summaries),
+        "failed": len(failed),
+        "failed_tasks": [{"image": task["name"], "error": task.get("error")} for task in failed],
+        "summaries": [asdict(summary) for summary in summaries],
+    }
+    qc_states = sorted({summary.qc_status or "skipped" for summary in summaries})
+    highlights = [
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 45 页 / 共 60 页
+        _h("成功影像", f"{len(summaries)} 景"),
+        _h("失败影像", f"{len(failed)} 景"),
+        _h("质检状态", "、".join(qc_label(item) for item in qc_states) or "—"),
+        _h("植株总数", f"{sum(item.tree_count for item in summaries):,} 株"),
+    ]
+    if req.check_invasion:
+        highlights.append(
+            _h("米草总面积", f"{sum(item.invasion_total_area_hm2 for item in summaries):.4f} hm²")
+        )
+    ok = not failed
+    return TaskResult(
+        "batch",
+        ok,
+        0 if ok else 1,
+        payload,
+        highlights,
+        req.output,
+        qc_states[0] if len(qc_states) == 1 else None,
+        raw=summaries,
+    )
+def _compare(req: CompareRequest, run_id, rep: Reporter, base) -> TaskResult:
+    from ..analysis.compare import compare_results
+    rep.stage("对比两期成果")
+    result = compare_results(
+        req.baseline,
+        req.current,
+        req.output,
+        max_distance_m=req.max_distance_m,
+        min_iou=req.min_iou,
+        area_tolerance_m2=req.area_tolerance_m2,
+        area_crs=req.area_crs,
+    )
+    names = {"trees": "单木", "invasion": "米草"}
+    highlights = [
+        _h(
+            f"{names.get(kind, kind)}变化",
+            f"{values['change_counts']}（基期 {values['baseline_count']} / 现期 {values['current_count']}）",
+        )
+        for kind, values in result["results"].items()
+    ]
+    return TaskResult("compare", True, 0, result, highlights, req.output, raw=result)
+def _summarize(req: SummarizeRequest, run_id, rep: Reporter, base) -> TaskResult:
+    from ..analysis.summarize import summarize_results
+    rep.stage("按分区/网格汇总指标")
+    result = summarize_results(
+        req.source,
+        req.output,
+        zones=req.zones,
+        zone_id_field=req.zone_id_field,
+        grid_size_m=req.grid_size_m,
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 46 页 / 共 60 页
+        area_crs=req.area_crs,
+    )
+    highlights = [_h("统计分区数", f"{result['zone_count']} 个")]
+    totals = result.get("totals") or {}
+    if "tree_count" in totals:
+        highlights.append(_h("单木合计", f"{totals['tree_count']:,} 株"))
+    if "invasion_total_area_hm2" in totals:
+        highlights.append(_h("米草面积合计", f"{totals['invasion_total_area_hm2']:.4f} hm²"))
+    return TaskResult("summarize", True, 0, result, highlights, req.output, raw=result)
+def _qc(req: QcRequest, run_id, rep: Reporter, base) -> TaskResult:
+    from ..analysis.quality import run_qc
+    rep.stage("检查成果完整性、几何与统计一致性")
+    report = run_qc(
+        req.source,
+        req.output,
+        confidence_threshold=req.confidence_threshold,
+        max_tree_area_m2=req.max_tree_area_m2,
+        full=req.full,
+    )
+    ok = report.is_valid and not (req.strict and bool(report.issues))
+    errors = sum(1 for issue in report.issues if issue.severity == "ERROR")
+    warnings = sum(1 for issue in report.issues if issue.severity != "ERROR")
+    highlights = [
+        _h("质检结论", qc_label(report.status)),
+        _h("必须处理（ERROR）", f"{errors} 项"),
+        _h("建议关注（WARNING）", f"{warnings} 项"),
+    ]
+    if report.report_path:
+        highlights.append(_h("质检报告", report.report_path))
+    return TaskResult(
+        "qc", ok, 0 if ok else 1, report.to_dict(), highlights, req.output, report.status, raw=report
+    )
+def _evaluate(req: EvaluateRequest, run_id, rep: Reporter, base) -> TaskResult:
+    from ..analysis.evaluate import evaluate_results
+    rep.stage("计算精度并扫描阈值")
+    result = evaluate_results(
+        req.predictions,
+        req.ground_truth,
+        req.output,
+        kind=req.kind,
+        confidence_threshold=req.confidence_threshold,
+        min_area_m2=req.min_area_m2,
+        max_distance_m=req.max_distance_m,
+        min_iou=req.min_iou,
+        confidence_sweep=req.confidence_sweep,
+        min_area_sweep=req.min_area_sweep,
+        area_crs=req.area_crs,
+        min_precision=req.min_precision,
+        min_recall=req.min_recall,
+        min_f1=req.min_f1,
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 47 页 / 共 60 页
+    )
+    best = result["best"]
+    passed = bool(result["quality_gate"]["passed"])
+    highlights = [
+        _h("精确率 Precision", f"{best['precision']:.4f}"),
+        _h("召回率 Recall", f"{best['recall']:.4f}"),
+        _h("综合 F1", f"{best['f1']:.4f}"),
+        _h("推荐阈值", f"置信度 {best['confidence_threshold']}，最小面积 {best['min_area_m2']}"),
+        _h("质量门禁", "通过" if passed else "未通过"),
+    ]
+    return TaskResult("evaluate", passed, 0 if passed else 1, result, highlights, req.output, raw=result)
+def _package(req: PackageRequest, run_id, rep: Reporter, base) -> TaskResult:
+    from ..export.package import package_results
+    result = package_results(
+        req.source,
+        req.output,
+        create_zip=req.create_zip,
+        run_quality_checks=req.run_quality_checks,
+        reporter=rep,
+    )
+    gpkg = Path(req.output) / "ecological_results.gpkg"
+    highlights = [
+        _h("交付数据", str(gpkg)),
+        _h("质检状态", qc_label(result.get("qc_status"))),
+        _h("交付文件数", f"{len(result['files'])} 个"),
+    ]
+    if result.get("zip_path"):
+        highlights.append(_h("ZIP 归档", result["zip_path"]))
+    return TaskResult("package", True, 0, result, highlights, req.output, result.get("qc_status"), raw=result)
+def _info(req: InfoRequest, run_id, rep: Reporter, base) -> TaskResult:
+    from .. import diagnostics
+    rep.stage("巡检显卡、内存、磁盘、依赖与模型")
+    config = _config(req, base)
+    extra = {"workspace": req.workspace} if req.workspace else {}
+    snapshot = diagnostics.collect_environment(config=config, **extra)
+    assessment = diagnostics.assess_environment(snapshot)
+    gpu = (
+        f"{snapshot.gpu_name} · {snapshot.gpu_memory_gb:.0f} GB 显存"
+        if snapshot.gpu_name
+        else "未检测到可用显卡（将使用 CPU，速度很慢）"
+    )
+    memory = (
+        f"{snapshot.memory_total_gb:.0f} GB（可用 {snapshot.memory_available_gb or 0:.0f} GB）"
+        if snapshot.memory_total_gb is not None
+        else "未知"
+    )
+    highlights = [
+        _h("环境结论", assessment.label),
+        _h("显卡", gpu),
+        _h("内存", memory),
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 48 页 / 共 60 页
+        _h("磁盘余量", f"{snapshot.disk_free_gb:.0f} GB / 共 {snapshot.disk_total_gb:.0f} GB"),
+    ]
+    for model in snapshot.models:
+        highlights.append(_h(model.label, "已就绪" if model.exists else "未找到"))
+    ok = assessment.level != "blocked"
+    payload = {"snapshot": asdict(snapshot), "assessment": asdict(assessment)}
+    return TaskResult("info", ok, 0 if ok else 1, payload, highlights, None, raw=(snapshot, assessment))
+_HANDLERS: dict[str, Callable[..., TaskResult]] = {
+    "inspect": _inspect,
+    "infer": _infer,
+    "invasion": _invasion,
+    "assess": _assess,
+    "batch": _batch,
+    "compare": _compare,
+    "summarize": _summarize,
+    "qc": _qc,
+    "evaluate": _evaluate,
+    "package": _package,
+    "info": _info,
+}
+def execute(
+    request: BaseRequest,
+    *,
+    run_id: Optional[str] = None,
+    reporter: Optional[Reporter] = None,
+    config: Optional[MhiAppConfig] = None,
+) -> TaskResult:
+    try:
+        handler = _HANDLERS[request.operation]
+    except KeyError:
+        raise ValueError(f"未知操作: {request.operation}") from None
+    return handler(request, run_id, ensure_reporter(reporter), config)
+from __future__ import annotations
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Optional
+if sys.platform.startswith("linux") and os.environ.get("PYTHONMALLOC") != "malloc":
+    os.environ["PYTHONMALLOC"] = "malloc"
+    try:
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    except Exception:
+        pass
+import typer
+from pydantic import ValidationError
+from rich.console import Console
+from rich.table import Table
+from . import __system_name__, __system_short__, __version__
+from .log import get_logger, setup_logger
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 49 页 / 共 60 页
+from .service import (
+    AssessRequest,
+    BatchRequest,
+    CompareRequest,
+    EvaluateRequest,
+    InferRequest,
+    InfoRequest,
+    InspectRequest,
+    InvasionRequest,
+    PackageRequest,
+    QcRequest,
+    SummarizeRequest,
+    execute,
+    request_error_message,
+)
+app = typer.Typer(
+    name="mhi-cli",
+    help=f"{__system_name__} ({__system_short__}) 终端命令行工具集",
+    add_completion=False,
+    no_args_is_help=True,
+)
+console = Console()
+log = get_logger("cli")
+def _emit(payload: dict, json_output: bool) -> None:
+    if json_output:
+        console.print_json(json.dumps(payload, ensure_ascii=False, default=str))
+def _fail(message: str, json_output: bool = False) -> None:
+    if json_output:
+        _emit({"status": "error", "message": message}, True)
+    else:
+        console.print(f"[bold red]{message}[/bold red]")
+    raise typer.Exit(1)
+def _build(request_type, **fields):
+    try:
+        return request_type(**fields)
+    except ValidationError as exc:
+        raise typer.BadParameter(request_error_message(exc)) from exc
+def _parse_floats(value: str | None) -> list[float] | None:
+    if value is None:
+        return None
+    try:
+        return [float(item.strip()) for item in value.split(",") if item.strip()]
+    except ValueError as exc:
+        raise typer.BadParameter("参数必须是逗号分隔的数值列表") from exc
+def _parse_ints(value: str | None) -> list[int] | None:
+    if value is None:
+        return None
+    try:
+        return [int(item.strip()) for item in value.split(",") if item.strip()]
+    except ValueError as exc:
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 50 页 / 共 60 页
+        raise typer.BadParameter("--tile-sizes 必须是逗号分隔的正整数") from exc
+@app.command(name="inspect", help="影像、模型与作业资源预检")
+def inspect(
+    image: str = typer.Argument(..., help="待检查的 GeoTIFF 影像"),
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="预检报告输出目录"),
+    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="待检查的模型权重"),
+    full: bool = typer.Option(False, "--full", help="执行全图 NoData 精确扫描"),
+    max_nodata: float = typer.Option(0.90, "--max-nodata", help="NoData 警告阈值"),
+    strict: bool = typer.Option(False, "--strict", help="将 WARNING 也视为失败"),
+    json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
+):
+    request = _build(
+        InspectRequest,
+        image=image,
+        output=output or None,
+        weights=weights,
+        full=full,
+        max_nodata=max_nodata,
+        strict=strict,
+    )
+    result = execute(request)
+    report = result.raw
+    if json_output:
+        _emit(result.payload, True)
+    else:
+        table = Table(title="影像与资源预检")
+        table.add_column("检查项", style="cyan")
+        table.add_column("结果")
+        table.add_row("状态", "通过" if report.is_valid else "失败")
+        table.add_row("扫描模式", "全图" if report.scan_mode == "full" else "采样估算")
+        table.add_row("影像尺寸", f"{report.width}x{report.height}")
+        table.add_row("CRS/GSD", f"{report.crs_wkt or '-'} / {report.gsd_x:.4f}m")
+        table.add_row("覆盖面积", f"{report.coverage_area_hm2:.4f} hm²")
+        table.add_row("有效面积估算", f"{report.valid_area_hm2:.4f} hm²")
+        table.add_row("NoData/黑边比例", f"{report.nodata_ratio:.2%} / {report.black_ratio:.2%}")
+        console.print(table)
+        for item in report.issues:
+            console.print(
+                f"[{'red' if item.severity == 'ERROR' else 'yellow'}]{item.severity}[/] "
+                f"[{item.component}] {item.message}"
+            )
+    if not result.ok:
+        raise typer.Exit(1)
+@app.command(name="infer", help="识别单景影像中的红树单木并估算冠幅")
+def infer(
+    image: str = typer.Argument(..., help="待解译的正射遥感影像路径 (GeoTIFF 格式)"),
+    output: str = typer.Option("outputs/infer", "--output", "-o", help="成果文件输出目录"),
+    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="目标检测模型权重路径 (.pt)"),
+    conf: Optional[float] = typer.Option(None, "--conf", help="检测置信度阈值"),
+    iou: Optional[float] = typer.Option(None, "--iou", help="跨切片 NMS IoU 阈值"),
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 51 页 / 共 60 页
+    tile_size: Optional[int] = typer.Option(None, "--tile-size", "-s", help="大图切片尺寸"),
+    overlap: Optional[float] = typer.Option(None, "--overlap", "-r", help="切片重叠率"),
+    export_format: str = typer.Option("shp", "--export-format", "-f", help="矢量格式: shp / geojson / csv"),
+    aoi: Optional[str] = typer.Option(None, "--aoi", help="分析范围矢量 (GPKG/GeoJSON/SHP)"),
+    exclude_mask: Optional[str] = typer.Option(None, "--exclude-mask", help="排除区矢量"),
+    valid_mask: Optional[str] = typer.Option(None, "--valid-mask", help="有效观测区矢量"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="面积/距离统一投影 CRS"),
+    no_qc: bool = typer.Option(False, "--no-qc", help="跳过成果基础 QC"),
+    config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
+    log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+    json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
+):
+    run_id = setup_logger(log_level=log_level)
+    request = _build(
+        InferRequest,
+        image=image,
+        output=output,
+        weights=weights,
+        conf_threshold=conf,
+        iou_threshold=iou,
+        tile_size=tile_size,
+        overlap_rate=overlap,
+        export_format=export_format,
+        aoi=aoi,
+        exclude_mask=exclude_mask,
+        valid_mask=valid_mask,
+        area_crs=area_crs,
+        run_qc=not no_qc,
+        config_file=config_file,
+    )
+    try:
+        result = execute(request, run_id=run_id)
+        summary = result.raw
+        if json_output:
+            _emit(result.payload, True)
+        else:
+            console.print("\n[bold green]单木识别与冠幅量化成功完成！[/bold green]")
+            table = Table(title=f"解译成果摘要 (作业ID: {summary.run_id})")
+            table.add_column("统计指标", style="cyan")
+            table.add_column("数值", style="magenta")
+            table.add_row("影像名称", summary.image_name)
+            table.add_row("有效分析面积", f"{summary.valid_area_hm2 or 0:.4f} hm²")
+            table.add_row("检出植株总数", f"{summary.tree_count:,} 株")
+            table.add_row("平均种植密度", f"{summary.tree_density_per_hm2 or 0:.2f} 株/hm²")
+            table.add_row("林冠覆盖率", f"{summary.tree_crown_summary.get('canopy_cover_percent', '-')} %")
+            table.add_row("成果矢量路径", summary.vector_paths.get("vector", "-"))
+            table.add_row("QC 状态", summary.qc_status or "skipped")
+            console.print(table)
+    except Exception as exc:
+        log.exception("执行单木识别失败: {}", exc)
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 52 页 / 共 60 页
+        _fail(f"运行失败: {exc}", json_output)
+@app.command(name="batch", help="可恢复的海量遥感影像批处理")
+def batch(
+    input_dir: str = typer.Argument(..., help="存放正射遥感影像的目录路径"),
+    output: str = typer.Option("outputs/batch_run", "--output", "-o", help="批量成果输出总目录"),
+    check_invasion: bool = typer.Option(False, "--check-invasion/--no-invasion", help="联动互花米草分割"),
+    invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="米草分割权重"),
+    invasion_tile_size: Optional[int] = typer.Option(
+        None, "--invasion-tile-size", help="单尺度入口，与多层级参数互斥"
+    ),
+    invasion_tile_levels: Optional[int] = typer.Option(None, "--invasion-tile-levels", help="分割层数"),
+    invasion_tile_sizes: Optional[str] = typer.Option(None, "--invasion-tile-sizes", help="自定义尺度列表"),
+    invasion_model_input_size: Optional[int] = typer.Option(
+        None, "--invasion-model-input-size", help="模型输入尺寸"
+    ),
+    invasion_overlap: Optional[float] = typer.Option(None, "--invasion-overlap", help="分割重叠率"),
+    glob: str = typer.Option("*.tif", "--glob", help="匹配文件通配符"),
+    generate_report: bool = typer.Option(True, "--generate-report/--no-report", help="生成 Markdown 报告"),
+    export_format: str = typer.Option("shp", "--export-format", "-f", help="导出矢量格式"),
+    resume: bool = typer.Option(False, "--resume", help="跳过指纹一致的成功任务"),
+    retry_failed: bool = typer.Option(False, "--retry-failed", help="仅重试失败任务"),
+    force: bool = typer.Option(False, "--force", help="明确覆盖并重跑"),
+    no_qc: bool = typer.Option(False, "--no-qc", help="跳过每景基础 QC"),
+    aoi: Optional[str] = typer.Option(None, "--aoi", help="分析范围矢量"),
+    exclude_mask: Optional[str] = typer.Option(None, "--exclude-mask", help="排除区矢量"),
+    valid_mask: Optional[str] = typer.Option(None, "--valid-mask", help="有效观测区矢量"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="面积/距离统一投影 CRS"),
+    config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
+    log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+    json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
+):
+    run_id = setup_logger(log_level=log_level)
+    request = _build(
+        BatchRequest,
+        input_dir=input_dir,
+        output=output,
+        check_invasion=check_invasion,
+        invasion_weights=invasion_weights,
+        invasion_tile_size=invasion_tile_size,
+        invasion_tile_levels=invasion_tile_levels,
+        invasion_tile_sizes=_parse_ints(invasion_tile_sizes),
+        invasion_model_input_size=invasion_model_input_size,
+        invasion_overlap_rate=invasion_overlap,
+        file_glob=glob,
+        generate_report=generate_report,
+        export_format=export_format,
+        resume=resume,
+        retry_failed=retry_failed,
+        force=force,
+        run_qc=not no_qc,
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 53 页 / 共 60 页
+        aoi=aoi,
+        exclude_mask=exclude_mask,
+        valid_mask=valid_mask,
+        area_crs=area_crs,
+        config_file=config_file,
+    )
+    try:
+        result = execute(request, run_id=run_id)
+        summaries = result.raw
+        failed_count = result.payload["failed"]
+        if json_output:
+            _emit(result.payload, True)
+        else:
+            console.print(
+                f"\n[bold green]批量任务结束：成功 {len(summaries)} 景，失败 {failed_count} 景[/bold green]"
+            )
+            console.print(
+                f"QC 状态: "
+                f"{', '.join(sorted({summary.qc_status or 'skipped' for summary in summaries})) or '-'}"
+            )
+            if failed_count:
+                console.print(f"[bold red]失败清单已写入: {Path(output) / 'batch.json'}[/bold red]")
+        if failed_count:
+            raise typer.Exit(1)
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        log.exception("执行批量处理失败: {}", exc)
+        _fail(f"批量运行失败: {exc}", json_output)
+@app.command(name="invasion", help="互花米草连片面状斑块自动识别与面积量化")
+def invasion(
+    image: str = typer.Argument(..., help="待检测正射影像路径"),
+    output: str = typer.Option("outputs/invasion", "--output", "-o", help="成果输出目录"),
+    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="分割权重"),
+    min_area: Optional[float] = typer.Option(None, "--min-area", help="最小斑块面积"),
+    conf: Optional[float] = typer.Option(None, "--conf", help="分割置信度"),
+    tile_levels: Optional[int] = typer.Option(None, "--tile-levels", help="分割层数"),
+    tile_sizes: Optional[str] = typer.Option(None, "--tile-sizes", help="自定义尺度列表"),
+    tile_size: Optional[int] = typer.Option(None, "--tile-size", "-s", help="单尺度入口"),
+    model_input_size: Optional[int] = typer.Option(None, "--model-input-size", help="模型输入尺寸"),
+    overlap: Optional[float] = typer.Option(None, "--overlap", "-r", help="分割重叠率"),
+    export_format: str = typer.Option("shp", "--export-format", "-f", help="矢量格式"),
+    aoi: Optional[str] = typer.Option(None, "--aoi", help="分析范围矢量"),
+    exclude_mask: Optional[str] = typer.Option(None, "--exclude-mask", help="排除区矢量"),
+    valid_mask: Optional[str] = typer.Option(None, "--valid-mask", help="有效观测区矢量"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积 CRS"),
+    no_qc: bool = typer.Option(False, "--no-qc", help="跳过基础 QC"),
+    config_file: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件"),
+    log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 54 页 / 共 60 页
+):
+    run_id = setup_logger(log_level=log_level)
+    request = _build(
+        InvasionRequest,
+        image=image,
+        output=output,
+        weights=weights,
+        min_area_m2=min_area,
+        conf_threshold=conf,
+        tile_levels=tile_levels,
+        tile_sizes=_parse_ints(tile_sizes),
+        tile_size=tile_size,
+        model_input_size=model_input_size,
+        overlap_rate=overlap,
+        export_format=export_format,
+        aoi=aoi,
+        exclude_mask=exclude_mask,
+        valid_mask=valid_mask,
+        area_crs=area_crs,
+        run_qc=not no_qc,
+        config_file=config_file,
+    )
+    try:
+        result = execute(request, run_id=run_id)
+        summary = result.raw
+        if json_output:
+            _emit(result.payload, True)
+        else:
+            console.print("\n[bold green]互花米草斑块解译完成[/bold green]")
+            console.print(
+                f"斑块数: {summary.invasion_patch_count}，面积: {summary.invasion_total_area_hm2:.4f} hm²，"
+                f"有效区占比: {summary.invasion_ratio_percent:.2f}%"
+            )
+            console.print(f"成果: {summary.vector_paths.get('invasion_spartina')}；QC: {summary.qc_status}")
+    except Exception as exc:
+        log.exception("米草解译失败: {}", exc)
+        _fail(f"互花米草解译失败: {exc}", json_output)
+@app.command(name="assess", help="单景综合生态评估")
+def assess(
+    image: str = typer.Argument(..., help="待评估正射影像路径"),
+    output: str = typer.Option("outputs/assessment", "--output", "-o", help="成果目录"),
+    weights: Optional[str] = typer.Option(None, "--weights", "-w", help="单木检测权重"),
+    invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="米草分割权重"),
+    tile_size: Optional[int] = typer.Option(None, "--tile-size", help="单木切片尺寸"),
+    invasion_tile_size: Optional[int] = typer.Option(None, "--invasion-tile-size", help="单尺度入口"),
+    invasion_tile_levels: Optional[int] = typer.Option(None, "--invasion-tile-levels", help="分割层数"),
+    invasion_tile_sizes: Optional[str] = typer.Option(None, "--invasion-tile-sizes", help="自定义尺度列表"),
+    invasion_model_input_size: Optional[int] = typer.Option(
+        None, "--invasion-model-input-size", help="模型输入尺寸"
+    ),
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 55 页 / 共 60 页
+    invasion_overlap: Optional[float] = typer.Option(None, "--invasion-overlap", help="分割重叠率"),
+    export_format: str = typer.Option("shp", "--export-format", "-f", help="矢量格式"),
+    aoi: Optional[str] = typer.Option(None, "--aoi", help="分析范围矢量"),
+    exclude_mask: Optional[str] = typer.Option(None, "--exclude-mask", help="排除区矢量"),
+    valid_mask: Optional[str] = typer.Option(None, "--valid-mask", help="有效观测区矢量"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积 CRS"),
+    no_qc: bool = typer.Option(False, "--no-qc", help="跳过基础 QC"),
+    config_file: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件"),
+    log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    run_id = setup_logger(log_level=log_level)
+    request = _build(
+        AssessRequest,
+        image=image,
+        output=output,
+        weights=weights,
+        invasion_weights=invasion_weights,
+        tile_size=tile_size,
+        invasion_tile_size=invasion_tile_size,
+        invasion_tile_levels=invasion_tile_levels,
+        invasion_tile_sizes=_parse_ints(invasion_tile_sizes),
+        invasion_model_input_size=invasion_model_input_size,
+        invasion_overlap_rate=invasion_overlap,
+        export_format=export_format,
+        aoi=aoi,
+        exclude_mask=exclude_mask,
+        valid_mask=valid_mask,
+        area_crs=area_crs,
+        run_qc=not no_qc,
+        config_file=config_file,
+    )
+    try:
+        result = execute(request, run_id=run_id)
+        summary = result.raw
+        if json_output:
+            _emit(result.payload, True)
+        else:
+            console.print("\n[bold green]单景综合生态评估完成[/bold green]")
+            console.print(
+                f"有效面积: {summary.valid_area_hm2 or 0:.4f} hm²；单木: {summary.tree_count:,} 株；"
+                f"米草: {summary.invasion_patch_count} 个斑块"
+            )
+            console.print(
+                f"评估报告: {Path(output) / f'{Path(image).stem}_ecological_assessment.md'}；"
+                f"QC: {summary.qc_status}"
+            )
+    except Exception as exc:
+        log.exception("综合评估失败: {}", exc)
+        _fail(f"评估失败: {exc}", json_output)
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 56 页 / 共 60 页
+@app.command(name="compare", help="两期单木与米草变化分析")
+def compare(
+    baseline: str = typer.Argument(..., help="基期运行目录或 GIS 矢量"),
+    current: str = typer.Argument(..., help="现期运行目录或 GIS 矢量"),
+    output: str = typer.Option(..., "--output", "-o", help="变化成果目录"),
+    max_distance: float = typer.Option(10.0, "--max-distance", help="实体匹配最大距离（米）"),
+    min_iou: float = typer.Option(0.05, "--min-iou", help="斑块匹配最小重叠率"),
+    area_tolerance: float = typer.Option(1.0, "--area-tolerance", help="稳定/扩张判定面积容差（m²）"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积与距离 CRS"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    request = _build(
+        CompareRequest,
+        baseline=baseline,
+        current=current,
+        output=output,
+        max_distance_m=max_distance,
+        min_iou=min_iou,
+        area_tolerance_m2=area_tolerance,
+        area_crs=area_crs,
+    )
+    try:
+        result = execute(request).payload
+        if json_output:
+            _emit(result, True)
+        else:
+            console.print("[bold green]变化分析完成[/bold green]")
+            for kind, values in result["results"].items():
+                console.print(
+                    f"{kind}: {values['change_counts']}，"
+                    f"基期/现期 {values['baseline_count']}/{values['current_count']}"
+                )
+            console.print(f"成果: {Path(output) / 'changes.gpkg'}")
+    except Exception as exc:
+        _fail(f"变化分析失败: {exc}", json_output)
+@app.command(name="summarize", help="按管理分区或网格汇总生态指标")
+def summarize(
+    source: str = typer.Argument(..., help="运行目录或 GIS 矢量成果"),
+    output: str = typer.Option(..., "--output", "-o", help="统计成果目录"),
+    zones: Optional[str] = typer.Option(None, "--zones", help="分区矢量（优先于网格）"),
+    zone_id: Optional[str] = typer.Option(None, "--zone-id", help="分区唯一字段"),
+    grid_size: Optional[float] = typer.Option(None, "--grid-size", help="规则网格边长（米）"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积 CRS"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    request = _build(
+        SummarizeRequest,
+        source=source,
+        output=output,
+        zones=zones,
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 57 页 / 共 60 页
+        zone_id_field=zone_id,
+        grid_size_m=grid_size,
+        area_crs=area_crs,
+    )
+    try:
+        result = execute(request).payload
+        if json_output:
+            _emit(result, True)
+        else:
+            console.print(f"[bold green]分区统计完成：{result['zone_count']} 个分区[/bold green]")
+            console.print(f"成果: {Path(output) / 'zonal_statistics.gpkg'}")
+    except Exception as exc:
+        _fail(f"分区统计失败: {exc}", json_output)
+@app.command(name="qc", help="成果完整性、几何与统计一致性检查")
+def qc(
+    source: str = typer.Argument(..., help="运行目录或 GIS 矢量成果"),
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="QC 报告目录"),
+    confidence: float = typer.Option(0.25, "--confidence", help="低置信度复核阈值"),
+    max_tree_area: float = typer.Option(10000.0, "--max-tree-area", help="异常树冠面积上限（m²）"),
+    no_full: bool = typer.Option(False, "--no-full", help="只做基础检查，不生成复核图层"),
+    strict: bool = typer.Option(False, "--strict", help="将 WARNING 也视为失败"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    request = _build(
+        QcRequest,
+        source=source,
+        output=output,
+        confidence_threshold=confidence,
+        max_tree_area_m2=max_tree_area,
+        full=not no_full,
+        strict=strict,
+    )
+    result = execute(request)
+    report = result.raw
+    if json_output:
+        _emit(result.payload, True)
+    else:
+        console.print(f"QC 状态: [bold]{report.status}[/bold]，报告: {report.report_path}")
+        for issue in report.issues:
+            console.print(
+                f"[{'red' if issue.severity == 'ERROR' else 'yellow'}]{issue.severity}[/] "
+                f"[{issue.code}] {issue.message}"
+            )
+    if not result.ok:
+        raise typer.Exit(1)
+@app.command(name="evaluate", help="基于人工真值的精度评估与阈值扫描")
+def evaluate(
+    predictions: str = typer.Argument(..., help="预测运行目录或 GIS 矢量"),
+    ground_truth: str = typer.Argument(..., help="人工真值矢量"),
+    output: str = typer.Option(..., "--output", "-o", help="评估成果目录"),
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 58 页 / 共 60 页
+    kind: str = typer.Option("trees", "--kind", help="评估类型: trees / invasion"),
+    confidence: float = typer.Option(0.0, "--confidence", help="置信度阈值"),
+    min_area: float = typer.Option(0.0, "--min-area", help="米草最小面积阈值"),
+    max_distance: float = typer.Option(10.0, "--max-distance", help="最大匹配距离（米）"),
+    min_iou: float = typer.Option(0.05, "--min-iou", help="最小匹配 IoU"),
+    confidence_sweep: Optional[str] = typer.Option(
+        None, "--confidence-sweep", help="置信度扫描列表，如 0.1,0.25,0.5"
+    ),
+    area_sweep: Optional[str] = typer.Option(None, "--area-sweep", help="米草最小面积扫描列表"),
+    area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积 CRS"),
+    min_precision: Optional[float] = typer.Option(None, "--min-precision", help="Precision 门禁"),
+    min_recall: Optional[float] = typer.Option(None, "--min-recall", help="Recall 门禁"),
+    min_f1: Optional[float] = typer.Option(None, "--min-f1", help="F1 门禁"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    request = _build(
+        EvaluateRequest,
+        predictions=predictions,
+        ground_truth=ground_truth,
+        output=output,
+        kind=kind,
+        confidence_threshold=confidence,
+        min_area_m2=min_area,
+        max_distance_m=max_distance,
+        min_iou=min_iou,
+        confidence_sweep=_parse_floats(confidence_sweep),
+        min_area_sweep=_parse_floats(area_sweep),
+        area_crs=area_crs,
+        min_precision=min_precision,
+        min_recall=min_recall,
+        min_f1=min_f1,
+    )
+    try:
+        task_result = execute(request)
+        result = task_result.payload
+        if json_output:
+            _emit(result, True)
+        else:
+            best = result["best"]
+            console.print(
+                f"[bold green]精度评估完成[/bold green]："
+                f"P={best['precision']:.4f} R={best['recall']:.4f} F1={best['f1']:.4f}"
+            )
+            console.print(f"推荐阈值: conf={best['confidence_threshold']}, min_area={best['min_area_m2']}")
+        if not task_result.ok:
+            raise typer.Exit(1)
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        _fail(f"精度评估失败: {exc}", json_output)
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 59 页 / 共 60 页
+@app.command(name="package", help="生成标准 GeoPackage 成果交付包")
+def package(
+    source: str = typer.Argument(..., help="运行目录或 GIS 矢量成果"),
+    output: str = typer.Option(..., "--output", "-o", help="必须为空的交付目录"),
+    create_zip: bool = typer.Option(False, "--zip", help="同时生成 ZIP 归档"),
+    no_qc: bool = typer.Option(False, "--no-qc", help="跳过交付前 QC（不推荐）"),
+    json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    request = _build(
+        PackageRequest,
+        source=source,
+        output=output,
+        create_zip=create_zip,
+        run_quality_checks=not no_qc,
+    )
+    try:
+        result = execute(request).payload
+        if json_output:
+            _emit(result, True)
+        else:
+            console.print(
+                f"[bold green]交付包生成完成[/bold green]：{Path(output) / 'ecological_results.gpkg'}"
+            )
+            console.print(f"QC: {result['qc_status']}；文件数: {len(result['files'])}")
+    except Exception as exc:
+        _fail(f"成果打包失败: {exc}", json_output)
+@app.command(name="info", help="巡检运行环境，并给出项目作业的就绪度建议")
+def info():
+    from rich.panel import Panel
+    result = execute(InfoRequest())
+    snapshot, assessment = result.raw
+    console.print(f"\n[bold green]{__system_name__} ({__system_short__})[/bold green]")
+    console.print(f"系统版本: v{__version__}\n")
+    table = Table(title="当前环境巡检")
+    table.add_column("检查项", style="cyan", no_wrap=True)
+    table.add_column("当前状态", style="green")
+    table.add_row(
+        "运行平台", f"{snapshot.platform} · Python {snapshot.python_version} · {snapshot.cpu_count} 核 CPU"
+    )
+    memory = "未知"
+    if snapshot.memory_total_gb is not None:
+        memory = f"{snapshot.memory_total_gb:.1f} GB"
+        if snapshot.memory_available_gb is not None:
+            memory += f"（可用 {snapshot.memory_available_gb:.1f} GB）"
+    table.add_row("系统内存", memory)
+    if snapshot.gpu_name:
+        table.add_row(
+            "GPU 加速",
+            f"{snapshot.gpu_name} · {snapshot.gpu_memory_gb:.1f} GB 显存 · "
+            f"CUDA {snapshot.cuda_version or '-'}",
+基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0  源程序  第 60 页 / 共 60 页
+        )
+    else:
+        table.add_row("GPU 加速", "[yellow]未检测到可用 CUDA，使用 CPU[/yellow]")
+    table.add_row("工作磁盘", f"可用 {snapshot.disk_free_gb:.1f} GB / 共 {snapshot.disk_total_gb:.1f} GB")
+    table.add_row(
+        "深度学习库",
+        f"PyTorch {snapshot.dependencies['PyTorch']} · Ultralytics {snapshot.dependencies['Ultralytics']}",
+    )
+    table.add_row(
+        "栅格/GIS 引擎",
+        f"Rasterio {snapshot.dependencies['Rasterio']} · GDAL {snapshot.dependencies['GDAL']}",
+    )
+    table.add_row(
+        "矢量/几何栈",
+        f"GeoPandas {snapshot.dependencies['GeoPandas']} · Shapely {snapshot.dependencies['Shapely']}",
+    )
+    for model in snapshot.models:
+        display_path = Path(model.path).name if model.path else "未配置"
+        if model.exists:
+            value = f"已就绪 {model.size_mb:.1f} MB · {display_path}"
+        else:
+            value = f"[red]未找到[/red] · {display_path}"
+        table.add_row(model.label, value)
+    console.print(table)
+    status_style = {
+        "ready": "bold green",
+        "ready_with_advice": "bold yellow",
+        "blocked": "bold red",
+    }[assessment.level]
+    status_icon = {"ready": "√", "ready_with_advice": "!", "blocked": "×"}[assessment.level]
+    advice = Table.grid(padding=(0, 1))
+    advice.add_column()
+    advice.add_row(f"[{status_style}]{status_icon} {assessment.label}[/]")
+    for suggestion in assessment.suggestions:
+        advice.add_row(f"[dim]•[/dim] {suggestion}")
+    console.print(
+        Panel(
+            advice,
+            title="作业准备度",
+            border_style={"ready": "green", "ready_with_advice": "yellow", "blocked": "red"}[
+                assessment.level
+            ],
+        )
+    )
+    if assessment.level == "blocked":
+        raise typer.Exit(1)
+def main():
+    app()
+if __name__ == "__main__":
+    main()

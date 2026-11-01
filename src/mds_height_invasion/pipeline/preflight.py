@@ -1,4 +1,5 @@
 """影像、模型与作业资源的统一预检 API。"""
+
 from __future__ import annotations
 
 import os

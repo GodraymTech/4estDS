@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 import numpy as np
 import rasterio
@@ -88,13 +88,19 @@ class SpatialDataValidator:
                             count = int(np.count_nonzero(mask))
                             valid += count
                             invalid += int(mask.size - count)
-                    sampled = source.read(indexes=list(range(1, min(3, source.count) + 1)), out_shape=(min(3, source.count), min(512, meta.height), min(512, meta.width)))
+                    sampled = source.read(
+                        indexes=list(range(1, min(3, source.count) + 1)),
+                        out_shape=(min(3, source.count), min(512, meta.height), min(512, meta.width)),
+                    )
                 else:
                     out_shape = (min(512, meta.height), min(512, meta.width))
                     mask = source.dataset_mask(out_shape=out_shape)
                     valid = int(np.count_nonzero(mask))
                     invalid = int(mask.size - valid)
-                    sampled = source.read(indexes=list(range(1, min(3, source.count) + 1)), out_shape=(min(3, source.count), *out_shape))
+                    sampled = source.read(
+                        indexes=list(range(1, min(3, source.count) + 1)),
+                        out_shape=(min(3, source.count), *out_shape),
+                    )
                 ratio = invalid / max(1, valid + invalid)
                 report.nodata_ratio = round(ratio, 6)
                 report.valid_area_hm2 = round(meta.coverage_area_hm2 * (1.0 - ratio), 6)
@@ -102,31 +108,13 @@ class SpatialDataValidator:
                 if ratio > max_nodata_ratio:
                     report.add_issue("WARNING", f"NoData 比例过高: {ratio:.1%}", "nodata")
                 if report.black_ratio > max_nodata_ratio:
-                    report.add_issue("WARNING", f"黑边/全黑像元比例过高: {report.black_ratio:.1%}", "black_pixels")
+                    report.add_issue(
+                        "WARNING", f"黑边/全黑像元比例过高: {report.black_ratio:.1%}", "black_pixels"
+                    )
             return report
         except Exception as exc:
-            report = ValidationReport(is_valid=False, source_file=str(path), scan_mode="full" if full else "sampled")
+            report = ValidationReport(
+                is_valid=False, source_file=str(path), scan_mode="full" if full else "sampled"
+            )
             report.add_issue("ERROR", f"遥感栅格预检失败: {exc}", "rasterio")
             return report
-
-    @staticmethod
-    def check_alignment(
-        primary_path: str | Path,
-        secondary_path: str | Path,
-        max_gsd_diff_ratio: float = 0.50,
-    ) -> Tuple[bool, List[str]]:
-        first, second = Path(primary_path), Path(secondary_path)
-        if not first.exists() or not second.exists():
-            return False, ["待比对栅格文件不存在"]
-        messages = []
-        with rasterio.open(first) as left, rasterio.open(second) as right:
-            if left.crs != right.crs:
-                messages.append(f"空间参考系不匹配: {left.crs} vs {right.crs}")
-            gsd_left = (abs(left.transform.a) + abs(left.transform.e)) / 2.0
-            gsd_right = (abs(right.transform.a) + abs(right.transform.e)) / 2.0
-            ratio = abs(gsd_left - gsd_right) / max(1e-9, min(gsd_left, gsd_right))
-            if ratio > max_gsd_diff_ratio:
-                messages.append(f"分辨率差异过大: {ratio:.1%}")
-            if not left.bounds.intersects(right.bounds):
-                messages.append("空间边界完全无交集重叠")
-        return not messages, messages

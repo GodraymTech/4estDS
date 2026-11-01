@@ -81,7 +81,7 @@ def export_invasion_patches(
     crs_wkt: Optional[str] = None,
     export_format: str = "shp",
 ) -> Path:
-    """将互花米草等外来入侵种连片面状多边形导出为 GIS 矢量图层."""
+    """将互花米草等外来入侵物种连片面状多边形导出为 GIS 矢量图层."""
     out_file = Path(output_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -121,5 +121,5 @@ def export_invasion_patches(
     else:
         raise ValueError(f"不支持的入侵斑块导出格式: {export_format}")
 
-    log.info("入侵种连片斑块矢量导出成功: '{}' ({} 个斑块)", target, len(gdf))
+    log.info("互花米草连片斑块矢量导出成功: '{}' ({} 个斑块)", target, len(gdf))
     return target

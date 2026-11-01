@@ -2,6 +2,7 @@
 
 支持正射遥感大图的高通量单木感知、跨切片接边去重、冠幅特征量化与 GIS 矢量落盘.
 """
+
 from __future__ import annotations
 
 import datetime
@@ -36,7 +37,6 @@ from ..utils.raster_io import read_raster_metadata
 log = get_logger("pipeline_infer")
 
 
-
 def run_single_inference(
     image_path: str | Path,
     output_dir: str | Path,
@@ -69,7 +69,7 @@ def run_single_inference(
     if not img_file.exists():
         raise FileNotFoundError(f"找不到正射影像文件: {img_file}")
 
-    log.info("========== [任务启动] 单景正射影像综合监测流水线 ==========")
+    log.info("开始单木识别")
     log.info("输入影像: '{}' 输出目录: '{}'", img_file.name, out_dir)
 
     # 1. 探测遥感影像元数据
@@ -100,7 +100,12 @@ def run_single_inference(
 
     log.info(
         "影像规格: 分辨率={}x{} 波段数={} GSD={:.4f}m 覆盖面积={:.3f}hm² 坐标系={}",
-        width, height, bands, gsd_m, coverage_hm2, crs.to_string() if crs else "未知"
+        width,
+        height,
+        bands,
+        gsd_m,
+        coverage_hm2,
+        crs.to_string() if crs else "未知",
     )
 
     # 2. 初始化目标检测器与滑动切片器
@@ -118,7 +123,8 @@ def run_single_inference(
     o_rate = overlap_rate if overlap_rate is not None else config.detection.overlap_rate
     tiler = SlidingWindowTiler(tile_size=t_size, overlap_rate=o_rate)
     windows = [
-        window for window in tiler.generate_windows(width, height)
+        window
+        for window in tiler.generate_windows(width, height)
         if window_intersects_extent(window, transform, analysis_extent)
     ]
     if not windows:
@@ -151,7 +157,12 @@ def run_single_inference(
             all_raw_detections.extend(boxes)
 
     rep.advance(len(windows), len(windows))
-    log.info("切片推理完毕: 有效前景切片={}/{} 原始检出目标框={}", valid_tile_count, len(windows), len(all_raw_detections))
+    log.info(
+        "切片推理完毕: 有效前景切片={}/{} 原始检出目标框={}",
+        valid_tile_count,
+        len(windows),
+        len(all_raw_detections),
+    )
 
     # 4. 全局跨切片边界 NMS 去重
     rep.stage("跨切片去重与冠幅量化")
@@ -171,16 +182,16 @@ def run_single_inference(
     )
 
     for idx, b in enumerate(merged_boxes):
-        observations.append(crown_estimator.estimate_observation(b, tree_id=f"T_{idx+1:06d}", use_ellipse_approx=False))
+        observations.append(
+            crown_estimator.estimate_observation(b, tree_id=f"T_{idx + 1:06d}", use_ellipse_approx=False)
+        )
     observations = clip_tree_observations(observations, analysis_extent, crs, area_crs=area_crs)
     for observation in observations:
         species_counter[observation.class_name] = species_counter.get(observation.class_name, 0) + 1
 
     # 6. 单木冠幅与林冠覆盖度量化分析
     crown_areas = [
-        obs.crown_area_m2
-        for obs in observations
-        if obs.crown_area_m2 is not None and obs.crown_area_m2 > 0.0
+        obs.crown_area_m2 for obs in observations if obs.crown_area_m2 is not None and obs.crown_area_m2 > 0.0
     ]
     crown_summary: Dict[str, float] = {}
     if crown_areas:
@@ -244,7 +255,11 @@ def run_single_inference(
             config=config,
             artifacts={"trees": [saved_vec], "tables": [csv_path]},
             analysis_extent=extent_path,
-            processing={"config": config.model_dump(mode="json"), "weights": str(weights), "area_crs": area_crs},
+            processing={
+                "config": config.model_dump(mode="json"),
+                "weights": str(weights),
+                "area_crs": area_crs,
+            },
         )
         save_run_manifest(out_dir, manifest)
         if run_qc_enabled:
@@ -252,7 +267,10 @@ def run_single_inference(
             qc = run_qc(out_dir, full=False)
             summary.qc_status = qc.status
             manifest["summary"] = create_run_manifest(
-                output_dir=out_dir, operation="infer", summary=summary, config=config,
+                output_dir=out_dir,
+                operation="infer",
+                summary=summary,
+                config=config,
             )["summary"]
             manifest["qc"] = qc.to_dict()
             manifest["status"] = "succeeded" if qc.is_valid else "failed"
@@ -260,5 +278,5 @@ def run_single_inference(
             if not qc.is_valid:
                 raise RuntimeError(f"单木成果 QC 未通过: {qc.report_path}")
 
-    log.info("========== [任务完成] 单木识别与冠幅量化耗时: {:.2f}s ==========", elapsed)
+    log.info("单木识别完成，用时 {:.2f}s", elapsed)
     return summary

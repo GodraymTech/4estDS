@@ -5,6 +5,7 @@
 所有层级在一个任务中预先规划、复用同一个模型实例推理，并经由磁盘掩膜
 汇总，避免超大 GeoTIFF 在内存中分配整幅数组。
 """
+
 from __future__ import annotations
 
 import json
@@ -47,12 +48,12 @@ from ..utils.raster_io import compute_exg_index, read_raster_metadata
 
 log = get_logger("spartina_seg")
 
-MASK_BLOCK_SIZE = 512
-MORPHOLOGY_KERNEL_SIZE = 5
+BLOCK = 512
+KERNEL = 5
 
 
 @dataclass(frozen=True)
-class InferenceLevel:
+class Level:
     """一个上下文尺度及其已规划的有效窗口。"""
 
     index: int
@@ -61,7 +62,7 @@ class InferenceLevel:
 
 
 @dataclass(frozen=True)
-class TileEvidence:
+class TileConf:
     """给最终面要素回填模型置信度的轻量级切片证据。"""
 
     geometry: Polygon
@@ -69,7 +70,7 @@ class TileEvidence:
 
 
 @dataclass
-class SegmentationArtifacts:
+class SegOutput:
     """一次多层级分割任务产生的成果索引。"""
 
     planned_levels: list[dict]
@@ -117,10 +118,10 @@ class SpartinaSegmenter:
         self.model_input_size = int(model_input_size)
         self.area_crs = area_crs
         self._model = None
-        self.last_artifacts: Optional[SegmentationArtifacts] = None
+        self.last_output: Optional[SegOutput] = None
 
         if self.weights_path and self.weights_path.exists():
-            log.info("加载 YOLO-Seg 深度学习分割模型: '{}'", self.weights_path)
+            log.info("加载 YOLO-Seg 分割模型: '{}'", self.weights_path)
             try:
                 from ultralytics import YOLO
 
@@ -131,7 +132,9 @@ class SpartinaSegmenter:
         else:
             log.info("未提供有效模型权重，系统采用可见光光谱指数(EXG)启发式分割引擎作为基线")
 
-    def _generate_windows(self, width: int, height: int, tile_size: int) -> tuple[tuple[int, int, int, int], ...]:
+    def _generate_windows(
+        self, width: int, height: int, tile_size: int
+    ) -> tuple[tuple[int, int, int, int], ...]:
         """生成覆盖全图的窗口；小图只产生一个真实范围窗口。"""
         if width <= 0 or height <= 0:
             raise ValueError(f"影像尺寸必须为正数，当前为 {width}x{height}")
@@ -152,10 +155,10 @@ class SpartinaSegmenter:
             y += stride
         return tuple(windows)
 
-    def build_inference_plan(self, width: int, height: int) -> tuple[list[InferenceLevel], list[dict]]:
+    def plan_levels(self, width: int, height: int) -> tuple[list[Level], list[dict]]:
         """一次性规划全部层级，并消除跨层级等效窗口。"""
         seen_windows: set[tuple[int, int, int, int]] = set()
-        levels: list[InferenceLevel] = []
+        levels: list[Level] = []
         skipped: list[dict] = []
         for index, size in enumerate(self.tile_sizes, start=1):
             all_windows = self._generate_windows(width, height, size)
@@ -164,11 +167,11 @@ class SpartinaSegmenter:
             if not unique_windows:
                 skipped.append({"index": index, "tile_size": size, "reason": "与较小层级窗口完全等效"})
                 continue
-            levels.append(InferenceLevel(index=index, tile_size=size, windows=unique_windows))
+            levels.append(Level(index=index, tile_size=size, windows=unique_windows))
         return levels, skipped
 
     @staticmethod
-    def _align_canvas_mask_to_tile(canvas_mask: np.ndarray, tile_shape: tuple[int, int]) -> np.ndarray:
+    def _unpad_mask(canvas_mask: np.ndarray, tile_shape: tuple[int, int]) -> np.ndarray:
         """把 letterbox 画布上的掩膜逆变换回原始窗口坐标。
 
         ultralytics 预测默认把窗口等比缩放并居中 letterbox 到 ``imgsz`` 画布，
@@ -193,7 +196,7 @@ class SpartinaSegmenter:
             return content.astype(np.uint8, copy=False)
         return cv2.resize(content, (tile_width, tile_height), interpolation=cv2.INTER_NEAREST)
 
-    def _segment_tile_yolo(self, tile_bgr: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
+    def _seg_yolo(self, tile_bgr: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
         """固定模型输入尺寸推理，再把掩膜逆变换回原窗口。"""
         tile_height, tile_width = tile_bgr.shape[:2]
         if tile_height <= 0 or tile_width <= 0:
@@ -213,14 +216,14 @@ class SpartinaSegmenter:
 
         result = results[0]
         canvas_mask = (result.masks.data > 0.5).any(dim=0).cpu().numpy().astype(np.uint8)
-        combined = self._align_canvas_mask_to_tile(canvas_mask, (tile_height, tile_width))
+        combined = self._unpad_mask(canvas_mask, (tile_height, tile_width))
         confidence = None
         if result.boxes is not None and len(result.boxes):
             confidence = float(result.boxes.conf.max().item())
         return combined, confidence
 
     @staticmethod
-    def _segment_tile_exg(tile_rgb: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
+    def _seg_exg(tile_rgb: np.ndarray) -> tuple[np.ndarray, Optional[float]]:
         """基于 EXG 的无权重降级路径。"""
         exg = compute_exg_index(tile_rgb)
         threshold = float(np.mean(exg) + 0.85 * np.std(exg))
@@ -250,24 +253,29 @@ class SpartinaSegmenter:
             "transform": meta.transform,
             "nodata": 0,
             "tiled": True,
-            "blockxsize": MASK_BLOCK_SIZE,
-            "blockysize": MASK_BLOCK_SIZE,
+            "blockxsize": BLOCK,
+            "blockysize": BLOCK,
             "compress": "DEFLATE",
             "BIGTIFF": "IF_SAFER",
         }
 
-    def _close_mask_tiled(self, source_path: Path, output_path: Path, meta) -> Path:
+    def _close_by_block(self, source_path: Path, output_path: Path, meta) -> Path:
         """带 halo 的分块闭运算，避免整图掩膜进入内存。"""
-        halo = MORPHOLOGY_KERNEL_SIZE - 1
-        structure = np.ones((MORPHOLOGY_KERNEL_SIZE, MORPHOLOGY_KERNEL_SIZE), dtype=bool)
-        with rasterio.open(source_path) as source, rasterio.open(output_path, "w", **self._mask_profile(meta)) as target:
+        halo = KERNEL - 1
+        structure = np.ones((KERNEL, KERNEL), dtype=bool)
+        with (
+            rasterio.open(source_path) as source,
+            rasterio.open(output_path, "w", **self._mask_profile(meta)) as target,
+        ):
             for _, core_window in source.block_windows(1):
                 x1 = max(0, int(core_window.col_off) - halo)
                 y1 = max(0, int(core_window.row_off) - halo)
                 x2 = min(meta.width, int(core_window.col_off + core_window.width) + halo)
                 y2 = min(meta.height, int(core_window.row_off + core_window.height) + halo)
                 expanded = Window(x1, y1, x2 - x1, y2 - y1)
-                closed = binary_closing(source.read(1, window=expanded).astype(bool), structure=structure).astype(np.uint8)
+                closed = binary_closing(
+                    source.read(1, window=expanded).astype(bool), structure=structure
+                ).astype(np.uint8)
                 row_offset = int(core_window.row_off) - y1
                 col_offset = int(core_window.col_off) - x1
                 core = closed[
@@ -284,36 +292,46 @@ class SpartinaSegmenter:
             return None
         if isinstance(geometry, (Polygon, MultiPolygon)):
             return geometry
-        polygons = [part for part in getattr(geometry, "geoms", ()) if isinstance(part, (Polygon, MultiPolygon))]
+        polygons = [
+            part for part in getattr(geometry, "geoms", ()) if isinstance(part, (Polygon, MultiPolygon))
+        ]
         if not polygons:
             return None
-        flattened = [poly for part in polygons for poly in (part.geoms if isinstance(part, MultiPolygon) else [part])]
+        flattened = [
+            poly for part in polygons for poly in (part.geoms if isinstance(part, MultiPolygon) else [part])
+        ]
         return MultiPolygon(flattened)
 
     @staticmethod
-    def _tile_evidence_geometry(window: tuple[int, int, int, int], transform) -> Polygon:
+    def _tile_box(window: tuple[int, int, int, int], transform) -> Polygon:
         x1, y1, x2, y2 = window
-        return Polygon([transform * (x1, y1), transform * (x2, y1), transform * (x2, y2), transform * (x1, y2)])
+        return Polygon(
+            [transform * (x1, y1), transform * (x2, y1), transform * (x2, y2), transform * (x1, y2)]
+        )
 
     @staticmethod
-    def _build_evidence_index(evidence: Sequence[TileEvidence]):
-        if not evidence:
+    def _conf_tree(confs: Sequence[TileConf]):
+        if not confs:
             return None, []
-        return STRtree([item.geometry for item in evidence]), list(evidence)
+        return STRtree([item.geometry for item in confs]), list(confs)
 
     @staticmethod
-    def _evidence_confidence(geometry, tree, evidence: Sequence[TileEvidence]) -> Optional[float]:
+    def _conf_at(geometry, tree, confs: Sequence[TileConf]) -> Optional[float]:
         if tree is None:
             return None
         indexes = tree.query(geometry, predicate="intersects")
-        values = [evidence[int(index)].confidence for index in indexes if evidence[int(index)].geometry.intersects(geometry)]
+        values = [
+            confs[int(index)].confidence
+            for index in indexes
+            if confs[int(index)].geometry.intersects(geometry)
+        ]
         return max(values) if values else None
 
     @staticmethod
-    def _levels_from_bitset(bitset: int) -> str:
+    def _bits_to_text(bitset: int) -> str:
         return ",".join(str(index + 1) for index in range(MAX_TILE_LEVELS) if bitset & (1 << index))
 
-    def _attach_source_levels(self, patches: Sequence[InvasionPatch], provenance_path: Path) -> None:
+    def _fill_levels(self, patches: Sequence[InvasionPatch], provenance_path: Path) -> None:
         """单次扫描来源层级位图，为每个最终面回填真实覆盖过的层级。
 
         代价与影像面积成正比，而不是与「面数 x 影像块数」成正比：逐块遍历
@@ -350,22 +368,24 @@ class SpartinaSegmenter:
                         bitsets[index] |= int(np.bitwise_or.reduce(covered, initial=0))
 
         for patch, bitset in zip(patches, bitsets):
-            patch.properties["src_lvls"] = self._levels_from_bitset(bitset)
+            patch.properties["src_lvls"] = self._bits_to_text(bitset)
 
-    def _vectorize_mask(
+    def _polygonize(
         self,
         mask_path: Path,
         meta,
         *,
         source_levels: Optional[str] = None,
-        evidence: Sequence[TileEvidence] = (),
+        confs: Sequence[TileConf] = (),
     ) -> List[InvasionPatch]:
         """以 GDAL 流式扫描临时掩膜，避免 materialize 整幅 mask。"""
-        evidence_tree, evidence_items = self._build_evidence_index(evidence)
+        conf_tree_idx, conf_items = self._conf_tree(confs)
         patches: list[InvasionPatch] = []
         engine = "YOLO-Seg" if self._model is not None else "EXG-Baseline"
         with rasterio.open(mask_path) as source:
-            for geom_dict, value in shapes(rasterio.band(source, 1), mask=rasterio.band(source, 1), transform=source.transform):
+            for geom_dict, value in shapes(
+                rasterio.band(source, 1), mask=rasterio.band(source, 1), transform=source.transform
+            ):
                 if value != 1:
                     continue
                 raw_geometry = shape(geom_dict)
@@ -375,12 +395,14 @@ class SpartinaSegmenter:
                 if raw_geometry is None:
                     continue
                 area_m2, perimeter_m, shape_index = calculate_polygon_metrics(
-                    raw_geometry, meta.crs, area_crs=self.area_crs,
+                    raw_geometry,
+                    meta.crs,
+                    area_crs=self.area_crs,
                 )
                 if area_m2 < self.min_patch_area_m2:
                     continue
 
-                confidence = self._evidence_confidence(raw_geometry, evidence_tree, evidence_items)
+                confidence = self._conf_at(raw_geometry, conf_tree_idx, conf_items)
                 patches.append(
                     InvasionPatch(
                         patch_id=f"SP_{len(patches) + 1:04d}",
@@ -400,17 +422,18 @@ class SpartinaSegmenter:
                 )
         return patches
 
-    def _merge_level_masks(
+    def _union_levels(
         self,
-        level_masks: Iterable[tuple[InferenceLevel, Path]],
+        level_masks: Iterable[tuple[Level, Path]],
         final_mask_path: Path,
         provenance_path: Path,
         meta,
     ) -> None:
         """像素并集最终掩膜，并以位图记录每个像素来自哪些层级。"""
-        with rasterio.open(final_mask_path, "w+", **self._mask_profile(meta)) as final_mask, rasterio.open(
-            provenance_path, "w+", **self._mask_profile(meta)
-        ) as provenance:
+        with (
+            rasterio.open(final_mask_path, "w+", **self._mask_profile(meta)) as final_mask,
+            rasterio.open(provenance_path, "w+", **self._mask_profile(meta)) as provenance,
+        ):
             for level, level_mask_path in level_masks:
                 bit = 1 << (level.index - 1)
                 with rasterio.open(level_mask_path) as level_mask:
@@ -444,8 +467,11 @@ class SpartinaSegmenter:
         meta = read_raster_metadata(image)
         with rasterio.open(image) as source:
             requested_extent = resolve_analysis_extent(
-                bounds=source.bounds, crs=meta.crs, aoi=aoi,
-                exclude_mask=exclude_mask, valid_mask=valid_mask,
+                bounds=source.bounds,
+                crs=meta.crs,
+                aoi=aoi,
+                exclude_mask=exclude_mask,
+                valid_mask=valid_mask,
             )
         footprint = raster_data_footprint(image, target_crs=meta.crs)
         analysis_extent = polygonal(requested_extent.intersection(footprint))
@@ -453,16 +479,25 @@ class SpartinaSegmenter:
             raise ValueError("AOI 与影像有效观测区没有交集")
         extent_path = save_analysis_extent(analysis_extent, meta.crs, output / "analysis_extent.geojson")
         valid_area_hm2 = compute_valid_area_hm2(
-            image, requested_extent, meta.crs, area_crs=self.area_crs,
+            image,
+            requested_extent,
+            meta.crs,
+            area_crs=self.area_crs,
         )
-        levels, skipped_levels = self.build_inference_plan(meta.width, meta.height)
+        levels, skipped_levels = self.plan_levels(meta.width, meta.height)
         levels = [
-            InferenceLevel(
+            Level(
                 level.index,
                 level.tile_size,
                 tuple(
-                    window for window in level.windows
-                    if box(*window_bounds(Window(window[0], window[1], window[2] - window[0], window[3] - window[1]), meta.transform)).intersects(analysis_extent)
+                    window
+                    for window in level.windows
+                    if box(
+                        *window_bounds(
+                            Window(window[0], window[1], window[2] - window[0], window[3] - window[1]),
+                            meta.transform,
+                        )
+                    ).intersects(analysis_extent)
                 ),
             )
             for level in levels
@@ -472,16 +507,22 @@ class SpartinaSegmenter:
             raise RuntimeError("分析范围内没有可执行的推理层级")
 
         log.info(
-            "开始互花米草多层级解译: 输入='{}' 尺寸={}x{} GSD={:.3f}m 覆盖面积={:.2f}hm² 层级={} 模型输入={}px",
-            image.name, meta.width, meta.height, meta.gsd_x_m, meta.coverage_area_hm2,
-            [(level.index, level.tile_size, len(level.windows)) for level in levels], self.model_input_size,
+            "开始互花米草多层级解译: 输入='{}' 尺寸={}x{} GSD={:.3f}m "
+            "覆盖面积={:.2f}hm² 层级={} 模型输入={}px",
+            image.name,
+            meta.width,
+            meta.height,
+            meta.gsd_x_m,
+            meta.coverage_area_hm2,
+            [(level.index, level.tile_size, len(level.windows)) for level in levels],
+            self.model_input_size,
         )
         if skipped_levels:
             log.info("跳过等效层级: {}", skipped_levels)
 
         level_vector_paths: dict[int, str] = {}
-        level_masks: list[tuple[InferenceLevel, Path]] = []
-        all_evidence: list[TileEvidence] = []
+        level_masks: list[tuple[Level, Path]] = []
+        tile_confs: list[TileConf] = []
         crs_wkt = meta.crs.to_wkt() if meta.crs else None
         timings: dict[str, float] = {}
         t_task = time.perf_counter()
@@ -494,7 +535,7 @@ class SpartinaSegmenter:
                 for level in levels:
                     t_level = time.perf_counter()
                     raw_mask_path = temp_dir / f"level_{level.index}_raw.tif"
-                    evidence: list[TileEvidence] = []
+                    confs: list[TileConf] = []
                     total_windows = len(level.windows)
                     progress_step = max(1, total_windows // 10)
                     rep.stage(
@@ -509,14 +550,19 @@ class SpartinaSegmenter:
                                 tile = np.repeat(tile[:1], 3, axis=0)
                             tile_rgb = self._to_uint8(np.transpose(tile[:3], (1, 2, 0)))
                             if self._model is not None:
-                                tile_mask, confidence = self._segment_tile_yolo(cv2.cvtColor(tile_rgb, cv2.COLOR_RGB2BGR))
+                                tile_mask, confidence = self._seg_yolo(
+                                    cv2.cvtColor(tile_rgb, cv2.COLOR_RGB2BGR)
+                                )
                             else:
-                                tile_mask, confidence = self._segment_tile_exg(tile_rgb)
+                                tile_mask, confidence = self._seg_exg(tile_rgb)
                             rep.advance(done, total_windows)
                             if done % progress_step == 0 or done == total_windows:
                                 log.info(
                                     "层级 {} 进度: {}/{} 窗口, 已用 {:.1f}s",
-                                    level.index, done, total_windows, time.perf_counter() - t_level,
+                                    level.index,
+                                    done,
+                                    total_windows,
+                                    time.perf_counter() - t_level,
                                 )
                             if not np.any(tile_mask):
                                 continue
@@ -524,36 +570,51 @@ class SpartinaSegmenter:
                             np.maximum(existing, tile_mask, out=existing)
                             level_mask.write(existing, 1, window=window)
                             if confidence is not None:
-                                evidence.append(TileEvidence(
-                                    geometry=self._tile_evidence_geometry((x1, y1, x2, y2), meta.transform),
-                                    confidence=confidence,
-                                ))
+                                confs.append(
+                                    TileConf(
+                                        geometry=self._tile_box((x1, y1, x2, y2), meta.transform),
+                                        confidence=confidence,
+                                    )
+                                )
                     timings[f"level_{level.index}_inference"] = time.perf_counter() - t_level
 
                     rep.stage(f"层级 {level.index}/{len(levels)} · 形态学修复与矢量化")
                     t_morph = time.perf_counter()
                     processed_mask_path = raw_mask_path
                     if self.enable_morphology:
-                        processed_mask_path = self._close_mask_tiled(raw_mask_path, temp_dir / f"level_{level.index}_closed.tif", meta)
+                        processed_mask_path = self._close_by_block(
+                            raw_mask_path, temp_dir / f"level_{level.index}_closed.tif", meta
+                        )
                     timings[f"level_{level.index}_morphology"] = time.perf_counter() - t_morph
 
                     t_vector = time.perf_counter()
                     level_masks.append((level, processed_mask_path))
-                    all_evidence.extend(evidence)
-                    level_patches = self._vectorize_mask(processed_mask_path, meta, source_levels=str(level.index), evidence=evidence)
+                    tile_confs.extend(confs)
+                    level_patches = self._polygonize(
+                        processed_mask_path, meta, source_levels=str(level.index), confs=confs
+                    )
                     level_patches = clip_invasion_patches(
-                        level_patches, analysis_extent, meta.crs,
-                        min_area_m2=self.min_patch_area_m2, area_crs=self.area_crs,
+                        level_patches,
+                        analysis_extent,
+                        meta.crs,
+                        min_area_m2=self.min_patch_area_m2,
+                        area_crs=self.area_crs,
                     )
                     saved_level_path = export_invasion_patches(
-                        level_patches, output / f"{image.stem}_spartina_level_{level.index}",
-                        crs_wkt=crs_wkt, export_format=export_format,
+                        level_patches,
+                        output / f"{image.stem}_spartina_level_{level.index}",
+                        crs_wkt=crs_wkt,
+                        export_format=export_format,
                     )
                     level_vector_paths[level.index] = str(saved_level_path)
                     timings[f"level_{level.index}_vectorize_export"] = time.perf_counter() - t_vector
                     log.info(
-                        "层级 {} 完成: context={}px 窗口={} 输出斑块={} 耗时: 推理={:.1f}s 形态学={:.1f}s 矢量化导出={:.1f}s",
-                        level.index, level.tile_size, len(level.windows), len(level_patches),
+                        "层级 {} 完成: context={}px 窗口={} 输出斑块={} "
+                        "耗时: 推理={:.1f}s 形态学={:.1f}s 矢量化导出={:.1f}s",
+                        level.index,
+                        level.tile_size,
+                        len(level.windows),
+                        len(level_patches),
                         timings[f"level_{level.index}_inference"],
                         timings[f"level_{level.index}_morphology"],
                         timings[f"level_{level.index}_vectorize_export"],
@@ -563,25 +624,31 @@ class SpartinaSegmenter:
             final_mask_path = temp_dir / "final_mask.tif"
             provenance_path = temp_dir / "final_provenance.tif"
             t_merge = time.perf_counter()
-            self._merge_level_masks(level_masks, final_mask_path, provenance_path, meta)
+            self._union_levels(level_masks, final_mask_path, provenance_path, meta)
             timings["merge_masks"] = time.perf_counter() - t_merge
 
             t_final = time.perf_counter()
-            final_patches = self._vectorize_mask(final_mask_path, meta, evidence=all_evidence)
+            final_patches = self._polygonize(final_mask_path, meta, confs=tile_confs)
             final_patches = clip_invasion_patches(
-                final_patches, analysis_extent, meta.crs,
-                min_area_m2=self.min_patch_area_m2, area_crs=self.area_crs,
+                final_patches,
+                analysis_extent,
+                meta.crs,
+                min_area_m2=self.min_patch_area_m2,
+                area_crs=self.area_crs,
             )
             timings["final_vectorize"] = time.perf_counter() - t_final
 
             t_levels = time.perf_counter()
-            self._attach_source_levels(final_patches, provenance_path)
+            self._fill_levels(final_patches, provenance_path)
             timings["final_source_levels"] = time.perf_counter() - t_levels
 
             rep.stage("导出米草成果")
             t_export = time.perf_counter()
             saved_final_path = export_invasion_patches(
-                final_patches, output / f"{image.stem}_spartina", crs_wkt=crs_wkt, export_format=export_format,
+                final_patches,
+                output / f"{image.stem}_spartina",
+                crs_wkt=crs_wkt,
+                export_format=export_format,
             )
             timings["final_export"] = time.perf_counter() - t_export
         timings["total"] = time.perf_counter() - t_task
@@ -611,7 +678,7 @@ class SpartinaSegmenter:
             "timings_seconds": {name: round(value, 2) for name, value in timings.items()},
         }
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-        self.last_artifacts = SegmentationArtifacts(
+        self.last_output = SegOutput(
             planned_levels=manifest["planned_levels"],
             skipped_levels=skipped_levels,
             level_vector_paths=level_vector_paths,
@@ -620,6 +687,9 @@ class SpartinaSegmenter:
         )
         log.info(
             "互花米草多层级解译完成: 有效斑块={} 累计面积={:.4f}hm² 样区受害率={:.2f}% 总耗时={:.1f}s",
-            len(final_patches), total_area_hm2, ratio, timings["total"],
+            len(final_patches),
+            total_area_hm2,
+            ratio,
+            timings["total"],
         )
         return final_patches

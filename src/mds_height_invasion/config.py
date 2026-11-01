@@ -2,6 +2,7 @@
 
 支持从 YAML 文件、环境变量动态解析系统与算法超参数.
 """
+
 from __future__ import annotations
 
 import os
@@ -74,5 +75,5 @@ def load_config(config_path: Optional[str | Path] = None) -> MhiAppConfig:
         with open(resolved_path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
             return MhiAppConfig.model_validate(data)
-    
+
     return MhiAppConfig()

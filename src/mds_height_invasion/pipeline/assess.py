@@ -1,4 +1,5 @@
 """单景综合生态评估应用服务。"""
+
 from __future__ import annotations
 
 import time
@@ -23,7 +24,7 @@ def run_assessment(
     weights_path: Optional[str | Path] = None,
     invasion_weights: Optional[str | Path] = None,
     tile_size: int | None = None,
-    invasion_scale_options: dict | None = None,
+    inv_scale: dict | None = None,
     export_format: str = "shp",
     run_id: str | None = None,
     aoi: str | Path | None = None,
@@ -55,7 +56,7 @@ def run_assessment(
         reporter=rep,
     )
     rep.overall(1, 3, "互花米草斑块识别")
-    scale_options = invasion_scale_options or {
+    scale_options = inv_scale or {
         "tile_sizes": config.invasion.tile_sizes,
         "tile_levels": None if config.invasion.tile_sizes else config.invasion.tile_levels,
         "model_input_size": config.invasion.model_input_size,
@@ -69,19 +70,25 @@ def run_assessment(
         **scale_options,
     )
     patches = segmenter.segment_image(
-        image, output, export_format=export_format,
-        aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask,
+        image,
+        output,
+        export_format=export_format,
+        aoi=aoi,
+        exclude_mask=exclude_mask,
+        valid_mask=valid_mask,
         reporter=rep,
     )
     rep.overall(2, 3, "生成报告与质检")
     rep.stage("生成综合评估报告")
     summary.invasion_patch_count = len(patches)
     summary.invasion_total_area_hm2 = round(sum(patch.area_hm2 for patch in patches), 6)
-    if segmenter.last_artifacts:
-        summary.vector_paths["invasion_spartina"] = segmenter.last_artifacts.final_vector_path
-        summary.vector_paths["invasion_manifest"] = segmenter.last_artifacts.manifest_path
+    if segmenter.last_output:
+        summary.vector_paths["invasion_spartina"] = segmenter.last_output.final_vector_path
+        summary.vector_paths["invasion_manifest"] = segmenter.last_output.manifest_path
     if summary.valid_area_hm2 and summary.valid_area_hm2 > 0:
-        summary.invasion_ratio_percent = round(summary.invasion_total_area_hm2 / summary.valid_area_hm2 * 100.0, 4)
+        summary.invasion_ratio_percent = round(
+            summary.invasion_total_area_hm2 / summary.valid_area_hm2 * 100.0, 4
+        )
     summary.elapsed_seconds = round(time.time() - started, 2)
     report_path = output / f"{image.stem}_ecological_assessment.md"
     EcologicalReportRenderer.render_markdown_report(

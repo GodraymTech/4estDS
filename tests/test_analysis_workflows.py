@@ -287,7 +287,7 @@ def test_batch_invasion_rewrites_temp_manifest_paths(monkeypatch):
 
     class FakeSegmenter:
         def __init__(self, **kwargs):
-            self.last_artifacts = None
+            self.last_output = None
 
         def segment_image(self, image_path, output_dir, export_format="shp", **kwargs):
             output = Path(output_dir)
@@ -302,7 +302,7 @@ def test_batch_invasion_rewrites_temp_manifest_paths(monkeypatch):
                 "level_vector_paths": {"1": str(output / "site_spartina_level_1.geojson")},
                 "final_vector_path": str(vector),
             }), encoding="utf-8")
-            self.last_artifacts = SimpleNamespace(final_vector_path=str(vector), manifest_path=str(manifest_path))
+            self.last_output = SimpleNamespace(final_vector_path=str(vector), manifest_path=str(manifest_path))
             return [SimpleNamespace(area_hm2=0.0025)]
 
     monkeypatch.setattr(batch_module, "run_single_inference", fake_inference)

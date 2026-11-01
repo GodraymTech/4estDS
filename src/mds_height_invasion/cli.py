@@ -3,6 +3,7 @@
 本模块只是 ``service`` 层的薄适配器：Typer 参数 → 请求模型 → ``execute()`` → Rich 渲染。
 业务逻辑、参数校验与默认值都在 ``mds_height_invasion.service``，因此 CLI、TUI 与 SDK 行为一致。
 """
+
 from __future__ import annotations
 
 import json
@@ -61,7 +62,7 @@ def _fail(message: str, json_output: bool = False) -> None:
     if json_output:
         _emit({"status": "error", "message": message}, True)
     else:
-        console.print(f"[bold red]❌ {message}[/bold red]")
+        console.print(f"[bold red]{message}[/bold red]")
     raise typer.Exit(1)
 
 
@@ -102,8 +103,13 @@ def inspect(
     json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
 ):
     request = _build(
-        InspectRequest, image=image, output=output or None, weights=weights,
-        full=full, max_nodata=max_nodata, strict=strict,
+        InspectRequest,
+        image=image,
+        output=output or None,
+        weights=weights,
+        full=full,
+        max_nodata=max_nodata,
+        strict=strict,
     )
     result = execute(request)
     report = result.raw
@@ -122,12 +128,15 @@ def inspect(
         table.add_row("NoData/黑边比例", f"{report.nodata_ratio:.2%} / {report.black_ratio:.2%}")
         console.print(table)
         for item in report.issues:
-            console.print(f"[{'red' if item.severity == 'ERROR' else 'yellow'}]{item.severity}[/] [{item.component}] {item.message}")
+            console.print(
+                f"[{'red' if item.severity == 'ERROR' else 'yellow'}]{item.severity}[/] "
+                f"[{item.component}] {item.message}"
+            )
     if not result.ok:
         raise typer.Exit(1)
 
 
-@app.command(name="infer", help="单景影像红树林单木高精度识别与冠幅形态量化")
+@app.command(name="infer", help="识别单景影像中的红树单木并估算冠幅")
 def infer(
     image: str = typer.Argument(..., help="待解译的正射遥感影像路径 (GeoTIFF 格式)"),
     output: str = typer.Option("outputs/infer", "--output", "-o", help="成果文件输出目录"),
@@ -143,15 +152,26 @@ def infer(
     area_crs: Optional[str] = typer.Option(None, "--area-crs", help="面积/距离统一投影 CRS"),
     no_qc: bool = typer.Option(False, "--no-qc", help="跳过成果基础 QC"),
     config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
-    log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+    log_level: str = typer.Option("ERROR", "--log-level", help="日志等级"),
     json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
 ):
     run_id = setup_logger(log_level=log_level)
     request = _build(
-        InferRequest, image=image, output=output, weights=weights, conf_threshold=conf,
-        iou_threshold=iou, tile_size=tile_size, overlap_rate=overlap, export_format=export_format,
-        aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask, area_crs=area_crs,
-        run_qc=not no_qc, config_file=config_file,
+        InferRequest,
+        image=image,
+        output=output,
+        weights=weights,
+        conf_threshold=conf,
+        iou_threshold=iou,
+        tile_size=tile_size,
+        overlap_rate=overlap,
+        export_format=export_format,
+        aoi=aoi,
+        exclude_mask=exclude_mask,
+        valid_mask=valid_mask,
+        area_crs=area_crs,
+        run_qc=not no_qc,
+        config_file=config_file,
     )
     try:
         result = execute(request, run_id=run_id)
@@ -159,7 +179,7 @@ def infer(
         if json_output:
             _emit(result.payload, True)
         else:
-            console.print("\n[bold green]✅ 单木识别与冠幅量化成功完成！[/bold green]")
+            console.print("\n[bold green]单木识别与冠幅量化成功完成！[/bold green]")
             table = Table(title=f"解译成果摘要 (作业ID: {summary.run_id})")
             table.add_column("统计指标", style="cyan")
             table.add_column("数值", style="magenta")
@@ -182,10 +202,14 @@ def batch(
     output: str = typer.Option("outputs/batch_run", "--output", "-o", help="批量成果输出总目录"),
     check_invasion: bool = typer.Option(False, "--check-invasion/--no-invasion", help="联动互花米草分割"),
     invasion_weights: Optional[str] = typer.Option(None, "--invasion-weights", help="米草分割权重"),
-    invasion_tile_size: Optional[int] = typer.Option(None, "--invasion-tile-size", help="单尺度入口，与多层级参数互斥"),
+    invasion_tile_size: Optional[int] = typer.Option(
+        None, "--invasion-tile-size", help="单尺度入口，与多层级参数互斥"
+    ),
     invasion_tile_levels: Optional[int] = typer.Option(None, "--invasion-tile-levels", help="分割层数"),
     invasion_tile_sizes: Optional[str] = typer.Option(None, "--invasion-tile-sizes", help="自定义尺度列表"),
-    invasion_model_input_size: Optional[int] = typer.Option(None, "--invasion-model-input-size", help="模型输入尺寸"),
+    invasion_model_input_size: Optional[int] = typer.Option(
+        None, "--invasion-model-input-size", help="模型输入尺寸"
+    ),
     invasion_overlap: Optional[float] = typer.Option(None, "--invasion-overlap", help="分割重叠率"),
     glob: str = typer.Option("*.tif", "--glob", help="匹配文件通配符"),
     generate_report: bool = typer.Option(True, "--generate-report/--no-report", help="生成 Markdown 报告"),
@@ -199,18 +223,32 @@ def batch(
     valid_mask: Optional[str] = typer.Option(None, "--valid-mask", help="有效观测区矢量"),
     area_crs: Optional[str] = typer.Option(None, "--area-crs", help="面积/距离统一投影 CRS"),
     config_file: Optional[str] = typer.Option(None, "--config", "-c", help="指定外部 YAML 配置文件"),
-    log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+    log_level: str = typer.Option("ERROR", "--log-level", help="日志等级"),
     json_output: bool = typer.Option(False, "--json", help="输出机器可读 JSON"),
 ):
     run_id = setup_logger(log_level=log_level)
     request = _build(
-        BatchRequest, input_dir=input_dir, output=output, check_invasion=check_invasion,
-        invasion_weights=invasion_weights, invasion_tile_size=invasion_tile_size,
-        invasion_tile_levels=invasion_tile_levels, invasion_tile_sizes=_parse_ints(invasion_tile_sizes),
-        invasion_model_input_size=invasion_model_input_size, invasion_overlap_rate=invasion_overlap,
-        file_glob=glob, generate_report=generate_report, export_format=export_format,
-        resume=resume, retry_failed=retry_failed, force=force, run_qc=not no_qc,
-        aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask, area_crs=area_crs,
+        BatchRequest,
+        input_dir=input_dir,
+        output=output,
+        check_invasion=check_invasion,
+        invasion_weights=invasion_weights,
+        invasion_tile_size=invasion_tile_size,
+        invasion_tile_levels=invasion_tile_levels,
+        invasion_tile_sizes=_parse_ints(invasion_tile_sizes),
+        invasion_model_input_size=invasion_model_input_size,
+        invasion_overlap_rate=invasion_overlap,
+        file_glob=glob,
+        generate_report=generate_report,
+        export_format=export_format,
+        resume=resume,
+        retry_failed=retry_failed,
+        force=force,
+        run_qc=not no_qc,
+        aoi=aoi,
+        exclude_mask=exclude_mask,
+        valid_mask=valid_mask,
+        area_crs=area_crs,
         config_file=config_file,
     )
     try:
@@ -220,8 +258,13 @@ def batch(
         if json_output:
             _emit(result.payload, True)
         else:
-            console.print(f"\n[bold green]✅ 批量任务结束：成功 {len(summaries)} 景，失败 {failed_count} 景[/bold green]")
-            console.print(f"QC 状态: {', '.join(sorted({summary.qc_status or 'skipped' for summary in summaries})) or '-'}")
+            console.print(
+                f"\n[bold green]批量任务结束：成功 {len(summaries)} 景，失败 {failed_count} 景[/bold green]"
+            )
+            console.print(
+                f"QC 状态: "
+                f"{', '.join(sorted({summary.qc_status or 'skipped' for summary in summaries})) or '-'}"
+            )
             if failed_count:
                 console.print(f"[bold red]失败清单已写入: {Path(output) / 'batch.json'}[/bold red]")
         if failed_count:
@@ -252,16 +295,29 @@ def invasion(
     area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积 CRS"),
     no_qc: bool = typer.Option(False, "--no-qc", help="跳过基础 QC"),
     config_file: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件"),
-    log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+    log_level: str = typer.Option("ERROR", "--log-level", help="日志等级"),
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     run_id = setup_logger(log_level=log_level)
     request = _build(
-        InvasionRequest, image=image, output=output, weights=weights, min_area_m2=min_area,
-        conf_threshold=conf, tile_levels=tile_levels, tile_sizes=_parse_ints(tile_sizes),
-        tile_size=tile_size, model_input_size=model_input_size, overlap_rate=overlap,
-        export_format=export_format, aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask,
-        area_crs=area_crs, run_qc=not no_qc, config_file=config_file,
+        InvasionRequest,
+        image=image,
+        output=output,
+        weights=weights,
+        min_area_m2=min_area,
+        conf_threshold=conf,
+        tile_levels=tile_levels,
+        tile_sizes=_parse_ints(tile_sizes),
+        tile_size=tile_size,
+        model_input_size=model_input_size,
+        overlap_rate=overlap,
+        export_format=export_format,
+        aoi=aoi,
+        exclude_mask=exclude_mask,
+        valid_mask=valid_mask,
+        area_crs=area_crs,
+        run_qc=not no_qc,
+        config_file=config_file,
     )
     try:
         result = execute(request, run_id=run_id)
@@ -269,12 +325,15 @@ def invasion(
         if json_output:
             _emit(result.payload, True)
         else:
-            console.print("\n[bold green]✅ 互花米草斑块解译完成[/bold green]")
-            console.print(f"斑块数: {summary.invasion_patch_count}，面积: {summary.invasion_total_area_hm2:.4f} hm²，有效区占比: {summary.invasion_ratio_percent:.2f}%")
+            console.print("\n[bold green]互花米草斑块解译完成[/bold green]")
+            console.print(
+                f"斑块数: {summary.invasion_patch_count}，面积: {summary.invasion_total_area_hm2:.4f} hm²，"
+                f"有效区占比: {summary.invasion_ratio_percent:.2f}%"
+            )
             console.print(f"成果: {summary.vector_paths.get('invasion_spartina')}；QC: {summary.qc_status}")
     except Exception as exc:
         log.exception("米草解译失败: {}", exc)
-        _fail(f"入侵种解译失败: {exc}", json_output)
+        _fail(f"互花米草解译失败: {exc}", json_output)
 
 
 @app.command(name="assess", help="单景综合生态评估")
@@ -287,7 +346,9 @@ def assess(
     invasion_tile_size: Optional[int] = typer.Option(None, "--invasion-tile-size", help="单尺度入口"),
     invasion_tile_levels: Optional[int] = typer.Option(None, "--invasion-tile-levels", help="分割层数"),
     invasion_tile_sizes: Optional[str] = typer.Option(None, "--invasion-tile-sizes", help="自定义尺度列表"),
-    invasion_model_input_size: Optional[int] = typer.Option(None, "--invasion-model-input-size", help="模型输入尺寸"),
+    invasion_model_input_size: Optional[int] = typer.Option(
+        None, "--invasion-model-input-size", help="模型输入尺寸"
+    ),
     invasion_overlap: Optional[float] = typer.Option(None, "--invasion-overlap", help="分割重叠率"),
     export_format: str = typer.Option("shp", "--export-format", "-f", help="矢量格式"),
     aoi: Optional[str] = typer.Option(None, "--aoi", help="分析范围矢量"),
@@ -296,16 +357,28 @@ def assess(
     area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积 CRS"),
     no_qc: bool = typer.Option(False, "--no-qc", help="跳过基础 QC"),
     config_file: Optional[str] = typer.Option(None, "--config", "-c", help="配置文件"),
-    log_level: str = typer.Option("INFO", "--log-level", help="日志等级"),
+    log_level: str = typer.Option("ERROR", "--log-level", help="日志等级"),
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     run_id = setup_logger(log_level=log_level)
     request = _build(
-        AssessRequest, image=image, output=output, weights=weights, invasion_weights=invasion_weights,
-        tile_size=tile_size, invasion_tile_size=invasion_tile_size, invasion_tile_levels=invasion_tile_levels,
-        invasion_tile_sizes=_parse_ints(invasion_tile_sizes), invasion_model_input_size=invasion_model_input_size,
-        invasion_overlap_rate=invasion_overlap, export_format=export_format, aoi=aoi,
-        exclude_mask=exclude_mask, valid_mask=valid_mask, area_crs=area_crs, run_qc=not no_qc,
+        AssessRequest,
+        image=image,
+        output=output,
+        weights=weights,
+        invasion_weights=invasion_weights,
+        tile_size=tile_size,
+        invasion_tile_size=invasion_tile_size,
+        invasion_tile_levels=invasion_tile_levels,
+        invasion_tile_sizes=_parse_ints(invasion_tile_sizes),
+        invasion_model_input_size=invasion_model_input_size,
+        invasion_overlap_rate=invasion_overlap,
+        export_format=export_format,
+        aoi=aoi,
+        exclude_mask=exclude_mask,
+        valid_mask=valid_mask,
+        area_crs=area_crs,
+        run_qc=not no_qc,
         config_file=config_file,
     )
     try:
@@ -314,9 +387,15 @@ def assess(
         if json_output:
             _emit(result.payload, True)
         else:
-            console.print("\n[bold green]✅ 单景综合生态评估完成[/bold green]")
-            console.print(f"有效面积: {summary.valid_area_hm2 or 0:.4f} hm²；单木: {summary.tree_count:,} 株；米草: {summary.invasion_patch_count} 个斑块")
-            console.print(f"评估报告: {Path(output) / f'{Path(image).stem}_ecological_assessment.md'}；QC: {summary.qc_status}")
+            console.print("\n[bold green]单景综合生态评估完成[/bold green]")
+            console.print(
+                f"有效面积: {summary.valid_area_hm2 or 0:.4f} hm²；单木: {summary.tree_count:,} 株；"
+                f"米草: {summary.invasion_patch_count} 个斑块"
+            )
+            console.print(
+                f"评估报告: {Path(output) / f'{Path(image).stem}_ecological_assessment.md'}；"
+                f"QC: {summary.qc_status}"
+            )
     except Exception as exc:
         log.exception("综合评估失败: {}", exc)
         _fail(f"评估失败: {exc}", json_output)
@@ -334,17 +413,26 @@ def compare(
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     request = _build(
-        CompareRequest, baseline=baseline, current=current, output=output, max_distance_m=max_distance,
-        min_iou=min_iou, area_tolerance_m2=area_tolerance, area_crs=area_crs,
+        CompareRequest,
+        baseline=baseline,
+        current=current,
+        output=output,
+        max_distance_m=max_distance,
+        min_iou=min_iou,
+        area_tolerance_m2=area_tolerance,
+        area_crs=area_crs,
     )
     try:
         result = execute(request).payload
         if json_output:
             _emit(result, True)
         else:
-            console.print("[bold green]✅ 变化分析完成[/bold green]")
+            console.print("[bold green]变化分析完成[/bold green]")
             for kind, values in result["results"].items():
-                console.print(f"{kind}: {values['change_counts']}，基期/现期 {values['baseline_count']}/{values['current_count']}")
+                console.print(
+                    f"{kind}: {values['change_counts']}，"
+                    f"基期/现期 {values['baseline_count']}/{values['current_count']}"
+                )
             console.print(f"成果: {Path(output) / 'changes.gpkg'}")
     except Exception as exc:
         _fail(f"变化分析失败: {exc}", json_output)
@@ -361,15 +449,20 @@ def summarize(
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     request = _build(
-        SummarizeRequest, source=source, output=output, zones=zones, zone_id_field=zone_id,
-        grid_size_m=grid_size, area_crs=area_crs,
+        SummarizeRequest,
+        source=source,
+        output=output,
+        zones=zones,
+        zone_id_field=zone_id,
+        grid_size_m=grid_size,
+        area_crs=area_crs,
     )
     try:
         result = execute(request).payload
         if json_output:
             _emit(result, True)
         else:
-            console.print(f"[bold green]✅ 分区统计完成：{result['zone_count']} 个分区[/bold green]")
+            console.print(f"[bold green]分区统计完成：{result['zone_count']} 个分区[/bold green]")
             console.print(f"成果: {Path(output) / 'zonal_statistics.gpkg'}")
     except Exception as exc:
         _fail(f"分区统计失败: {exc}", json_output)
@@ -386,8 +479,13 @@ def qc(
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     request = _build(
-        QcRequest, source=source, output=output, confidence_threshold=confidence,
-        max_tree_area_m2=max_tree_area, full=not no_full, strict=strict,
+        QcRequest,
+        source=source,
+        output=output,
+        confidence_threshold=confidence,
+        max_tree_area_m2=max_tree_area,
+        full=not no_full,
+        strict=strict,
     )
     result = execute(request)
     report = result.raw
@@ -396,7 +494,10 @@ def qc(
     else:
         console.print(f"QC 状态: [bold]{report.status}[/bold]，报告: {report.report_path}")
         for issue in report.issues:
-            console.print(f"[{'red' if issue.severity == 'ERROR' else 'yellow'}]{issue.severity}[/] [{issue.code}] {issue.message}")
+            console.print(
+                f"[{'red' if issue.severity == 'ERROR' else 'yellow'}]{issue.severity}[/] "
+                f"[{issue.code}] {issue.message}"
+            )
     if not result.ok:
         raise typer.Exit(1)
 
@@ -411,7 +512,9 @@ def evaluate(
     min_area: float = typer.Option(0.0, "--min-area", help="米草最小面积阈值"),
     max_distance: float = typer.Option(10.0, "--max-distance", help="最大匹配距离（米）"),
     min_iou: float = typer.Option(0.05, "--min-iou", help="最小匹配 IoU"),
-    confidence_sweep: Optional[str] = typer.Option(None, "--confidence-sweep", help="置信度扫描列表，如 0.1,0.25,0.5"),
+    confidence_sweep: Optional[str] = typer.Option(
+        None, "--confidence-sweep", help="置信度扫描列表，如 0.1,0.25,0.5"
+    ),
     area_sweep: Optional[str] = typer.Option(None, "--area-sweep", help="米草最小面积扫描列表"),
     area_crs: Optional[str] = typer.Option(None, "--area-crs", help="统一面积 CRS"),
     min_precision: Optional[float] = typer.Option(None, "--min-precision", help="Precision 门禁"),
@@ -420,10 +523,21 @@ def evaluate(
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     request = _build(
-        EvaluateRequest, predictions=predictions, ground_truth=ground_truth, output=output, kind=kind,
-        confidence_threshold=confidence, min_area_m2=min_area, max_distance_m=max_distance, min_iou=min_iou,
-        confidence_sweep=_parse_floats(confidence_sweep), min_area_sweep=_parse_floats(area_sweep),
-        area_crs=area_crs, min_precision=min_precision, min_recall=min_recall, min_f1=min_f1,
+        EvaluateRequest,
+        predictions=predictions,
+        ground_truth=ground_truth,
+        output=output,
+        kind=kind,
+        confidence_threshold=confidence,
+        min_area_m2=min_area,
+        max_distance_m=max_distance,
+        min_iou=min_iou,
+        confidence_sweep=_parse_floats(confidence_sweep),
+        min_area_sweep=_parse_floats(area_sweep),
+        area_crs=area_crs,
+        min_precision=min_precision,
+        min_recall=min_recall,
+        min_f1=min_f1,
     )
     try:
         task_result = execute(request)
@@ -432,7 +546,10 @@ def evaluate(
             _emit(result, True)
         else:
             best = result["best"]
-            console.print(f"[bold green]✅ 精度评估完成[/bold green]：P={best['precision']:.4f} R={best['recall']:.4f} F1={best['f1']:.4f}")
+            console.print(
+                f"[bold green]精度评估完成[/bold green]："
+                f"P={best['precision']:.4f} R={best['recall']:.4f} F1={best['f1']:.4f}"
+            )
             console.print(f"推荐阈值: conf={best['confidence_threshold']}, min_area={best['min_area_m2']}")
         if not task_result.ok:
             raise typer.Exit(1)
@@ -451,14 +568,20 @@ def package(
     json_output: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     request = _build(
-        PackageRequest, source=source, output=output, create_zip=create_zip, run_quality_checks=not no_qc,
+        PackageRequest,
+        source=source,
+        output=output,
+        create_zip=create_zip,
+        run_quality_checks=not no_qc,
     )
     try:
         result = execute(request).payload
         if json_output:
             _emit(result, True)
         else:
-            console.print(f"[bold green]✅ 交付包生成完成[/bold green]：{Path(output) / 'ecological_results.gpkg'}")
+            console.print(
+                f"[bold green]交付包生成完成[/bold green]：{Path(output) / 'ecological_results.gpkg'}"
+            )
             console.print(f"QC: {result['qc_status']}；文件数: {len(result['files'])}")
     except Exception as exc:
         _fail(f"成果打包失败: {exc}", json_output)
@@ -471,12 +594,14 @@ def info():
     result = execute(InfoRequest())
     snapshot, assessment = result.raw
     console.print(f"\n[bold green]{__system_name__} ({__system_short__})[/bold green]")
-    console.print(f"系统版本: v{__version__}\n")
+    console.print(f"系统版本: v1.0\n")
 
     table = Table(title="当前环境巡检")
     table.add_column("检查项", style="cyan", no_wrap=True)
     table.add_column("当前状态", style="green")
-    table.add_row("运行平台", f"{snapshot.platform} · Python {snapshot.python_version} · {snapshot.cpu_count} 核 CPU")
+    table.add_row(
+        "运行平台", f"{snapshot.platform} · Python {snapshot.python_version} · {snapshot.cpu_count} 核 CPU"
+    )
     memory = "未知"
     if snapshot.memory_total_gb is not None:
         memory = f"{snapshot.memory_total_gb:.1f} GB"
@@ -486,13 +611,14 @@ def info():
     if snapshot.gpu_name:
         table.add_row(
             "GPU 加速",
-            f"{snapshot.gpu_name} · {snapshot.gpu_memory_gb:.1f} GB 显存 · CUDA {snapshot.cuda_version or '-'}",
+            f"{snapshot.gpu_name} · {snapshot.gpu_memory_gb:.1f} GB 显存 · "
+            f"CUDA {snapshot.cuda_version or '-'}",
         )
     else:
         table.add_row("GPU 加速", "[yellow]未检测到可用 CUDA，使用 CPU[/yellow]")
     table.add_row("工作磁盘", f"可用 {snapshot.disk_free_gb:.1f} GB / 共 {snapshot.disk_total_gb:.1f} GB")
     table.add_row(
-        "核心算法链",
+        "深度学习库",
         f"PyTorch {snapshot.dependencies['PyTorch']} · Ultralytics {snapshot.dependencies['Ultralytics']}",
     )
     table.add_row(
@@ -506,9 +632,9 @@ def info():
     for model in snapshot.models:
         display_path = Path(model.path).name if model.path else "未配置"
         if model.exists:
-            value = f"✓ {model.size_mb:.1f} MB · {display_path}"
+            value = f"已就绪 {model.size_mb:.1f} MB · {display_path}"
         else:
-            value = f"[red]✗ 未找到[/red] · {display_path}"
+            value = f"[red]未找到[/red] · {display_path}"
         table.add_row(model.label, value)
     console.print(table)
 
@@ -517,7 +643,7 @@ def info():
         "ready_with_advice": "bold yellow",
         "blocked": "bold red",
     }[assessment.level]
-    status_icon = {"ready": "✓", "ready_with_advice": "!", "blocked": "×"}[assessment.level]
+    status_icon = {"ready": "√", "ready_with_advice": "!", "blocked": "×"}[assessment.level]
     advice = Table.grid(padding=(0, 1))
     advice.add_column()
     advice.add_row(f"[{status_style}]{status_icon} {assessment.label}[/]")
@@ -527,7 +653,9 @@ def info():
         Panel(
             advice,
             title="作业准备度",
-            border_style={"ready": "green", "ready_with_advice": "yellow", "blocked": "red"}[assessment.level],
+            border_style={"ready": "green", "ready_with_advice": "yellow", "blocked": "red"}[
+                assessment.level
+            ],
         )
     )
     if assessment.level == "blocked":

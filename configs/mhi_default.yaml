@@ -1,35 +1,35 @@
 # mds-HI 默认算法与系统配置文件
-# 基于无人机遥感的红树营造林生长监测与入侵物种识别系统
+# 基于无人机遥感的红树营造林生长监测与互花米草识别系统
 
 system:
-  name: "mds-HI"
-  log_level: "INFO"
-  log_dir: "logs"
+    name: "mds-HI"
+    log_level: "INFO"
+    log_dir: "logs"
 
 # 红树林单木目标检测配置
 detection:
-  # 优先复用微调权重，支持绝对路径或相对于项目根目录的路径
-  weights: ".4estDS/models/m07-yolo26x-7d20f-det-2cls-e152_baseTrain15.pt"
-  conf_threshold: 0.25
-  iou_threshold: 0.60
-  model_input: 1024
-  tile_size: 1024
-  overlap_rate: 0.20
-  device: null               # null 为自动选择 (优先 cuda, 否则 cpu)
+    # 优先复用微调权重，支持绝对路径或相对于项目根目录的路径
+    weights: ".4estDS/models/m07-yolo26x-7d20f-det-2cls-e152_baseTrain15.pt"
+    conf_threshold: 0.25
+    iou_threshold: 0.60
+    model_input: 1024
+    tile_size: 1024
+    overlap_rate: 0.20
+    device: null # null 为自动选择 (优先 cuda, 否则 cpu)
 
-# 互花米草（外来入侵种）连片面状分割配置
+# 互花米草连片面状分割配置
 invasion:
-  weights: ".4estDS/models/m08-spartina-yolo26l-seg.pt" # 互花米草专用微调 SOTA 分割权重
-  tile_size: 2048            # 旧版单尺度兼容参数；使用 tile_levels/tile_sizes 时忽略
-  tile_levels: 1             # 1=[2048]；2=[2048,4096]；3=[2048,4096,8192]；4=[2048,4096,8192,16384]
-  tile_sizes: null           # 可覆盖为任意尺度列表，例如 [2048,4096,8192]
-  model_input_size: 1024     # 每个上下文窗口统一缩放后的 YOLO 输入尺寸
-  overlap_rate: 0.15
-  min_patch_area_m2: 10.0    # 滤除小于该面积的零星噪点斑块 (平方米)
-  conf_threshold: 0.30
+    weights: ".4estDS/models/m08-spartina-yolo26l-seg.pt" # 互花米草专用微调 SOTA 分割权重
+    tile_size: 2048 # 旧版单尺度兼容参数；使用 tile_levels/tile_sizes 时忽略
+    tile_levels: 1 # 1=[2048]；2=[2048,4096]；3=[2048,4096,8192]；4=[2048,4096,8192,16384]
+    tile_sizes: null # 可覆盖为任意尺度列表，例如 [2048,4096,8192]
+    model_input_size: 1024 # 每个上下文窗口统一缩放后的 YOLO 输入尺寸
+    overlap_rate: 0.15
+    min_patch_area_m2: 10.0 # 滤除小于该面积的零星噪点斑块 (平方米)
+    conf_threshold: 0.30
 
 # 批量高通量遥感数据流水线配置
 batch:
-  output_dir: "outputs"
-  generate_report: true
-  export_format: "shp"       # shp / geojson / csv / all
+    output_dir: "outputs"
+    generate_report: true
+    export_format: "shp" # shp / geojson / csv / all

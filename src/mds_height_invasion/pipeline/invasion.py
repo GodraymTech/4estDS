@@ -1,4 +1,5 @@
 """互花米草独立解译应用服务。"""
+
 from __future__ import annotations
 
 import datetime
@@ -55,11 +56,15 @@ def run_invasion(
         area_crs=area_crs,
     )
     patches = segmenter.segment_image(
-        image, output, export_format=export_format,
-        aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask,
+        image,
+        output,
+        export_format=export_format,
+        aoi=aoi,
+        exclude_mask=exclude_mask,
+        valid_mask=valid_mask,
         reporter=rep,
     )
-    artifacts = segmenter.last_artifacts
+    artifacts = segmenter.last_output
     if artifacts is None:
         raise RuntimeError("分割任务未产生成果清单")
     extent_path = output / "analysis_extent.geojson"
@@ -82,7 +87,9 @@ def run_invasion(
         area_crs=area_crs,
         invasion_patch_count=len(patches),
         invasion_total_area_hm2=round(sum(patch.area_hm2 for patch in patches), 6),
-        invasion_ratio_percent=round(sum(patch.area_hm2 for patch in patches) / valid_area_hm2 * 100.0, 4) if valid_area_hm2 > 0 else 0.0,
+        invasion_ratio_percent=round(sum(patch.area_hm2 for patch in patches) / valid_area_hm2 * 100.0, 4)
+        if valid_area_hm2 > 0
+        else 0.0,
         vector_paths={
             "invasion_spartina": artifacts.final_vector_path,
             "invasion_manifest": artifacts.manifest_path,
@@ -96,7 +103,11 @@ def run_invasion(
         config=config,
         artifacts={"invasion": [artifacts.final_vector_path], "metadata": [artifacts.manifest_path]},
         analysis_extent=extent_path,
-        processing={"config": config.model_dump(mode="json"), "weights": str(weights_path or config.invasion.weights), "area_crs": area_crs},
+        processing={
+            "config": config.model_dump(mode="json"),
+            "weights": str(weights_path or config.invasion.weights),
+            "area_crs": area_crs,
+        },
     )
     save_run_manifest(output, manifest)
     if run_qc_enabled:

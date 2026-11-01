@@ -3,6 +3,7 @@
 独立成轻量模块（不依赖 cv2/rasterio/scipy），使 service 层与界面层
 无需加载分割引擎即可校验用户输入；分割器再从这里重新导出，保持原有导入路径可用。
 """
+
 from __future__ import annotations
 
 from typing import Optional, Sequence
@@ -42,9 +43,7 @@ def resolve_tile_sizes(
         return parse_tile_sizes(tile_sizes)
     if tile_levels is not None:
         if tile_levels < 1 or tile_levels > len(DEFAULT_TILE_SIZES):
-            raise ValueError(
-                f"tile_levels 必须在 1 到 {len(DEFAULT_TILE_SIZES)} 之间，当前为 {tile_levels}"
-            )
+            raise ValueError(f"tile_levels 必须在 1 到 {len(DEFAULT_TILE_SIZES)} 之间，当前为 {tile_levels}")
         return DEFAULT_TILE_SIZES[:tile_levels]
     if tile_size is not None:
         return parse_tile_sizes((tile_size,))

@@ -1,4 +1,5 @@
 """具备断点恢复、失败重试与持久化任务账本的高通量批处理。"""
+
 from __future__ import annotations
 
 import datetime
@@ -43,13 +44,13 @@ def _summary_from_task(task: dict) -> RunSummary | None:
     return RunSummary(**payload) if payload else None
 
 
-def _replace_path_prefix(value, old: str, new: str):
+def _swap_prefix(value, old: str, new: str):
     if isinstance(value, str):
         return value.replace(old, new)
     if isinstance(value, list):
-        return [_replace_path_prefix(item, old, new) for item in value]
+        return [_swap_prefix(item, old, new) for item in value]
     if isinstance(value, dict):
-        return {key: _replace_path_prefix(item, old, new) for key, item in value.items()}
+        return {key: _swap_prefix(item, old, new) for key, item in value.items()}
     return value
 
 
@@ -60,8 +61,8 @@ def run_batch_inference(
     *,
     check_invasion: bool = False,
     invasion_weights: Optional[str | Path] = None,
-    invasion_scale_options: Optional[dict] = None,
-    min_invasion_area_m2: Optional[float] = None,
+    inv_scale: Optional[dict] = None,
+    min_inv_area: Optional[float] = None,
     file_glob: str = "*.tif",
     export_format: str = "shp",
     generate_report: bool = True,
@@ -112,23 +113,39 @@ def run_batch_inference(
     previous = {item["image"]: item for item in ledger.get("tasks", [])}
     tasks_by_image = {}
     detection_weights = Path(config.detection.weights) if config.detection.weights else None
-    invasion_weights_path = Path(invasion_weights or config.invasion.weights or "") if check_invasion else None
+    inv_weights_file = Path(invasion_weights or config.invasion.weights or "") if check_invasion else None
     weights_fingerprint = {
-        "detection": file_fingerprint(detection_weights) if detection_weights and detection_weights.is_file() else str(detection_weights),
-        "invasion": file_fingerprint(invasion_weights_path) if invasion_weights_path and invasion_weights_path.is_file() else str(invasion_weights_path),
+        "detection": file_fingerprint(detection_weights)
+        if detection_weights and detection_weights.is_file()
+        else str(detection_weights),
+        "invasion": file_fingerprint(inv_weights_file)
+        if inv_weights_file and inv_weights_file.is_file()
+        else str(inv_weights_file),
     }
     for image in images:
         fingerprint = processing_fingerprint(
-            image, config, check_invasion=check_invasion, export_format=export_format,
-            area_crs=area_crs, aoi=str(aoi), exclude_mask=str(exclude_mask), valid_mask=str(valid_mask),
+            image,
+            config,
+            check_invasion=check_invasion,
+            export_format=export_format,
+            area_crs=area_crs,
+            aoi=str(aoi),
+            exclude_mask=str(exclude_mask),
+            valid_mask=str(valid_mask),
             weights=weights_fingerprint,
         )
         prior = previous.get(str(image.resolve())) or previous.get(str(image))
         status = prior.get("status") if prior else None
         artifact_ok = bool(prior and prior.get("run_manifest") and Path(prior["run_manifest"]).exists())
-        should_run = force or (not resume and not retry_failed) or (
-            resume and (status != "succeeded" or prior.get("fingerprint") != fingerprint or not artifact_ok)
-        ) or (retry_failed and status == "failed")
+        should_run = (
+            force
+            or (not resume and not retry_failed)
+            or (
+                resume
+                and (status != "succeeded" or prior.get("fingerprint") != fingerprint or not artifact_ok)
+            )
+            or (retry_failed and status == "failed")
+        )
         tasks_by_image[image] = (fingerprint, prior, bool(should_run), status)
 
     spartina_segmenter = None
@@ -137,17 +154,19 @@ def run_batch_inference(
         spartina_segmenter = SpartinaSegmenter(
             weights_path=invasion_weights or config.invasion.weights,
             min_patch_area_m2=(
-                min_invasion_area_m2 if min_invasion_area_m2 is not None
-                else config.invasion.min_patch_area_m2
+                min_inv_area if min_inv_area is not None else config.invasion.min_patch_area_m2
             ),
             conf_threshold=config.invasion.conf_threshold,
             area_crs=area_crs,
-            **(invasion_scale_options or {
-                "tile_sizes": config.invasion.tile_sizes,
-                "tile_levels": None if config.invasion.tile_sizes else config.invasion.tile_levels,
-                "model_input_size": config.invasion.model_input_size,
-                "overlap_rate": config.invasion.overlap_rate,
-            }),
+            **(
+                inv_scale
+                or {
+                    "tile_sizes": config.invasion.tile_sizes,
+                    "tile_levels": None if config.invasion.tile_sizes else config.invasion.tile_levels,
+                    "model_input_size": config.invasion.model_input_size,
+                    "overlap_rate": config.invasion.overlap_rate,
+                }
+            ),
         )
 
     summaries: List[RunSummary] = []
@@ -197,18 +216,29 @@ def run_batch_inference(
             )
             if check_invasion and spartina_segmenter is not None:
                 patches = spartina_segmenter.segment_image(
-                    image, partial, export_format=export_format,
-                    aoi=aoi, exclude_mask=exclude_mask, valid_mask=valid_mask,
+                    image,
+                    partial,
+                    export_format=export_format,
+                    aoi=aoi,
+                    exclude_mask=exclude_mask,
+                    valid_mask=valid_mask,
                     reporter=rep,
                 )
                 summary.invasion_patch_count = len(patches)
                 summary.invasion_total_area_hm2 = round(sum(patch.area_hm2 for patch in patches), 6)
-                summary.invasion_ratio_percent = round(
-                    summary.invasion_total_area_hm2 / summary.valid_area_hm2 * 100.0, 4,
-                ) if summary.valid_area_hm2 else 0.0
-                if spartina_segmenter.last_artifacts:
-                    summary.vector_paths["invasion_spartina"] = spartina_segmenter.last_artifacts.final_vector_path
-                    summary.vector_paths["invasion_manifest"] = spartina_segmenter.last_artifacts.manifest_path
+                summary.invasion_ratio_percent = (
+                    round(
+                        summary.invasion_total_area_hm2 / summary.valid_area_hm2 * 100.0,
+                        4,
+                    )
+                    if summary.valid_area_hm2
+                    else 0.0
+                )
+                if spartina_segmenter.last_output:
+                    summary.vector_paths["invasion_spartina"] = (
+                        spartina_segmenter.last_output.final_vector_path
+                    )
+                    summary.vector_paths["invasion_manifest"] = spartina_segmenter.last_output.manifest_path
             if run_qc_enabled:
                 rep.stage("单景成果质检")
                 qc = run_qc(partial, full=False)
@@ -230,7 +260,11 @@ def run_batch_inference(
                 config=config,
                 artifacts=artifacts,
                 analysis_extent=summary.analysis_extent_path,
-                processing={"config": config.model_dump(mode="json"), "area_crs": area_crs, "fingerprint": fingerprint},
+                processing={
+                    "config": config.model_dump(mode="json"),
+                    "area_crs": area_crs,
+                    "fingerprint": fingerprint,
+                },
                 qc=qc.to_dict() if run_qc_enabled else {},
             )
             save_run_manifest(partial, manifest)
@@ -242,14 +276,16 @@ def run_batch_inference(
                 for key, value in summary.vector_paths.items()
             }
             if summary.analysis_extent_path:
-                summary.analysis_extent_path = str(target / Path(summary.analysis_extent_path).relative_to(partial))
-            invasion_manifest_value = summary.vector_paths.get("invasion_manifest")
-            if invasion_manifest_value:
-                invasion_manifest = Path(invasion_manifest_value)
+                summary.analysis_extent_path = str(
+                    target / Path(summary.analysis_extent_path).relative_to(partial)
+                )
+            inv_manifest = summary.vector_paths.get("invasion_manifest")
+            if inv_manifest:
+                invasion_manifest = Path(inv_manifest)
                 if invasion_manifest.exists():
                     write_json(
                         invasion_manifest,
-                        _replace_path_prefix(read_json(invasion_manifest), str(partial), str(target)),
+                        _swap_prefix(read_json(invasion_manifest), str(partial), str(target)),
                     )
             if run_qc_enabled:
                 qc.source = str(target)
@@ -267,23 +303,29 @@ def run_batch_inference(
                     )
             manifest["summary"] = summary.__dict__
             save_run_manifest(target, manifest)
-            task.update({
-                "status": "succeeded",
-                "elapsed_seconds": round(time.time() - task_started, 2),
-                "run_manifest": str(target / RUN_MANIFEST),
-                "qc_status": summary.qc_status,
-            })
+            task.update(
+                {
+                    "status": "succeeded",
+                    "elapsed_seconds": round(time.time() - task_started, 2),
+                    "run_manifest": str(target / RUN_MANIFEST),
+                    "qc_status": summary.qc_status,
+                }
+            )
             summaries.append(summary)
         except Exception as exc:
             log.exception("处理影像 '{}' 失败: {}", image.name, exc)
-            task.update({
-                "status": "failed",
-                "elapsed_seconds": round(time.time() - task_started, 2),
-                "error": str(exc),
-            })
+            task.update(
+                {
+                    "status": "failed",
+                    "elapsed_seconds": round(time.time() - task_started, 2),
+                    "error": str(exc),
+                }
+            )
             if partial.exists():
                 shutil.rmtree(partial)
-        ledger["tasks"] = [item for item in ledger["tasks"] if Path(item["image"]).name != image.name] + [task]
+        ledger["tasks"] = [item for item in ledger["tasks"] if Path(item["image"]).name != image.name] + [
+            task
+        ]
         ledger["updated_at"] = datetime.datetime.now().isoformat(timespec="seconds")
         write_json(ledger_path, ledger)
 
@@ -291,20 +333,25 @@ def run_batch_inference(
     rep.stage("汇总统计与报告")
     elapsed_all = round(time.time() - started, 2)
     if summaries:
-        pd.DataFrame([{
-            "image_name": item.image_name,
-            "coverage_area_hm2": item.coverage_area_hm2,
-            "valid_area_hm2": item.valid_area_hm2,
-            "tree_count": item.tree_count,
-            "tree_density_per_hm2": item.tree_density_per_hm2,
-            "avg_crown_area_m2": item.tree_crown_summary.get("avg_crown_area_m2"),
-            "canopy_cover_pct": item.tree_crown_summary.get("canopy_cover_percent"),
-            "invasion_patch_count": item.invasion_patch_count,
-            "invasion_total_area_hm2": item.invasion_total_area_hm2,
-            "invasion_ratio_pct": item.invasion_ratio_percent,
-            "qc_status": item.qc_status,
-            "elapsed_seconds": item.elapsed_seconds,
-        } for item in summaries]).to_csv(output / "batch_summary.csv", index=False, encoding="utf-8-sig")
+        pd.DataFrame(
+            [
+                {
+                    "image_name": item.image_name,
+                    "coverage_area_hm2": item.coverage_area_hm2,
+                    "valid_area_hm2": item.valid_area_hm2,
+                    "tree_count": item.tree_count,
+                    "tree_density_per_hm2": item.tree_density_per_hm2,
+                    "avg_crown_area_m2": item.tree_crown_summary.get("avg_crown_area_m2"),
+                    "canopy_cover_pct": item.tree_crown_summary.get("canopy_cover_percent"),
+                    "invasion_patch_count": item.invasion_patch_count,
+                    "invasion_total_area_hm2": item.invasion_total_area_hm2,
+                    "invasion_ratio_pct": item.invasion_ratio_percent,
+                    "qc_status": item.qc_status,
+                    "elapsed_seconds": item.elapsed_seconds,
+                }
+                for item in summaries
+            ]
+        ).to_csv(output / "batch_summary.csv", index=False, encoding="utf-8-sig")
         if generate_report:
             EcologicalReportRenderer.render_markdown_report(
                 summaries,
@@ -315,6 +362,9 @@ def run_batch_inference(
     failed = [task for task in ledger["tasks"] if task["status"] == "failed"]
     log.info(
         "批量任务结束: 成功={} 失败={} 总任务={} 耗时={:.2f}s",
-        len(summaries), len(failed), len(images), elapsed_all,
+        len(summaries),
+        len(failed),
+        len(images),
+        elapsed_all,
     )
     return summaries

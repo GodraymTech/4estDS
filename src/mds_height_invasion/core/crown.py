@@ -5,6 +5,7 @@
 2. 单木冠幅水平投影面积 (Crown Projection Area) 计算；
 3. 林分林冠覆盖度 (Canopy Cover, CC) 与空间郁闭态势统计。
 """
+
 from __future__ import annotations
 
 import math

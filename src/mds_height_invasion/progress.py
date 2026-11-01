@@ -8,6 +8,7 @@
 * ``overall``：任务整体进度（例如批处理的第几景、综合评估的第几步）；
 * ``stage`` / ``advance``：当前阶段及其内部进度（例如滑动窗口推理）。
 """
+
 from __future__ import annotations
 
 from typing import Optional, Protocol, runtime_checkable

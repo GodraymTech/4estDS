@@ -2,6 +2,7 @@
 
 提供遥感正射影像与多光谱栅格的元数据安全读取、局部窗口裁切与植被指数计算.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from .geo_calc import calculate_polygon_metrics, compute_pixel_resolution
 @dataclass
 class RasterMetadata:
     """栅格影像元数据实体."""
+
     path: Path
     width: int
     height: int

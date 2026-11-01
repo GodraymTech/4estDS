@@ -2,6 +2,7 @@
 
 采用现代化类型标注与 Pydantic 校验，与旧系统数据模型完全解耦，提供自解释的强类型表达.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ from shapely.geometry import Polygon, MultiPolygon
 @dataclass
 class DetectionBox:
     """图像像素坐标系下的目标检测框."""
+
     xmin: float
     ymin: float
     xmax: float
@@ -40,21 +42,23 @@ class DetectionBox:
 @dataclass
 class TreeObservation:
     """单木观测成果实体，融合光谱识别、地理坐标与冠幅形态."""
+
     tree_id: str
     class_name: str
     confidence: float
-    box_px: Tuple[float, float, float, float]    # (xmin, ymin, xmax, ymax) 像素坐标
+    box_px: Tuple[float, float, float, float]  # (xmin, ymin, xmax, ymax) 像素坐标
     center_geo: Optional[Tuple[float, float]] = None  # (lng/x, lat/y) 地理空间坐标
-    crown_geom_geo: Optional[Polygon] = None          # 树冠多边形 (地理坐标系)
-    crown_area_m2: Optional[float] = None            # 冠幅面积 (平方米)
-    crown_width_m: Optional[float] = None            # 冠幅地理宽度 (米)
-    crown_length_m: Optional[float] = None           # 冠幅地理纵长 (米)
+    crown_geom_geo: Optional[Polygon] = None  # 树冠多边形 (地理坐标系)
+    crown_area_m2: Optional[float] = None  # 冠幅面积 (平方米)
+    crown_width_m: Optional[float] = None  # 冠幅地理宽度 (米)
+    crown_length_m: Optional[float] = None  # 冠幅地理纵长 (米)
     properties: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
 class InvasionPatch:
     """互花米草等外来入侵物种面状连片斑块."""
+
     patch_id: str
     species: str
     confidence: float
@@ -68,6 +72,7 @@ class InvasionPatch:
 @dataclass
 class RunSummary:
     """单景影像综合监测解译报告."""
+
     image_name: str
     image_path: str
     run_id: str
@@ -88,7 +93,7 @@ class RunSummary:
     tree_density_per_hm2: Optional[float] = None
     tree_crown_summary: Dict[str, float] = field(default_factory=dict)
 
-    # 入侵种监测统计
+    # 互花米草监测统计
     invasion_patch_count: int = 0
     invasion_total_area_hm2: float = 0.0
     invasion_ratio_percent: float = 0.0

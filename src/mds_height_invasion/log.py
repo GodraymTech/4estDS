@@ -3,6 +3,7 @@
 支持彩色终端输出、日志按天/按尺寸自动轮转、压缩归档与运行追踪标记 (run_id).
 确保项目排查、异常复盘、审计溯源全程可查.
 """
+
 from __future__ import annotations
 
 import os
@@ -11,6 +12,16 @@ import uuid
 from pathlib import Path
 from typing import Optional
 from loguru import logger
+
+import warnings
+
+# 过滤第三方遥感库中常见的非致命常规警告（如 Rasterio Alpha波段与NoData重叠提示）
+try:
+    from rasterio.errors import NodataShadowWarning
+
+    warnings.filterwarnings("ignore", category=NodataShadowWarning)
+except ImportError:
+    warnings.filterwarnings("ignore", message=r".*nodata attribute is shadowing.*")
 
 # 预设输出格式
 _CONSOLE_FORMAT = (
@@ -32,7 +43,7 @@ _INITIALIZED = False
 
 
 def setup_logger(
-    log_level: str = "INFO",
+    log_level: str = "ERROR",
     log_dir: Optional[str | Path] = None,
     run_id: Optional[str] = None,
     rotation: str = "50 MB",
@@ -56,9 +67,9 @@ def setup_logger(
         str: 当前作业绑定的 run_id
     """
     global _INITIALIZED
-    
+
     current_run_id = run_id or uuid.uuid4().hex[:8]
-    level_str = log_level.upper() if isinstance(log_level, str) else "INFO"
+    level_str = log_level.upper() if isinstance(log_level, str) else "WARN"
 
     # 清除原有 handler 防止重复添加
     logger.remove()
@@ -109,8 +120,7 @@ def setup_logger(
     _INITIALIZED = True
 
     logger.info(
-        "【系统日志启动】系统=mds-HI 级别={} 轮转={} 保留={} run_id={}",
-        level_str, rotation, retention, current_run_id
+        "日志已启动 级别={} 轮转={} 保留={} run_id={}", level_str, rotation, retention, current_run_id
     )
     return current_run_id
 

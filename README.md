@@ -1,4 +1,4 @@
-# mds-HI: 基于无人机遥感的红树营造林生长监测与入侵物种识别系统
+# mds-HI: 基于无人机遥感的红树营造林生长监测与互花米草识别系统
 
 **mds-HI (Mangrove Development System - Habitat & Invasion)** 面向红树林营造林与滨海湿地入侵监管业务，将无人机高分辨率正射影像 (DOM) 自动转化为可复核、可追溯、可交付的生态监测成果。
 
@@ -98,7 +98,7 @@ mds_height_invasion/
 ├── service/        # 统一服务层 / 官方 SDK (Pydantic 请求模型、生效配置、Worker子进程)
 ├── pipeline/       # 业务调度流水线 (单木 infer, 批处理 batch, 综合 assess)
 ├── core/           # 单木感知内核 (YOLO 检测、滑动切片器、冠幅形态量化、Soft-NMS)
-├── invasion/       # 入侵种分割内核 (YOLO-Seg 多层级切片、全景掩膜融合、EXG基线)
+├── invasion/       # 互花米草分割内核 (YOLO-Seg 多层级切片、全景掩膜融合、EXG基线)
 ├── analysis/       # 空间分析与质检 (两期 compare, 分区 summarize, 质检 qc, 精度 evaluate)
 ├── export/         # 交付与导出 (Shapefile, GeoJSON, GeoPackage, KML, ZIP)
 └── config.py       # Pydantic 集中式配置体系

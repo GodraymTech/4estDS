@@ -7,6 +7,7 @@ CLI、TUI（经 worker 子进程）与 Python SDK 都走 ``execute()``，所以�
 * 业务上的“未通过”（影像预检失败、质检有错误、精度门禁未达标）不是异常，
   用 ``TaskResult.ok / exit_code`` 表达。
 """
+
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
@@ -90,7 +91,7 @@ def _tree_highlights(summary) -> list[dict[str, str]]:
     ]
 
 
-def _invasion_highlights(summary) -> list[dict[str, str]]:
+def _inv_highlights(summary) -> list[dict[str, str]]:
     return [
         _h("米草斑块数", f"{summary.invasion_patch_count} 个"),
         _h("米草面积", f"{summary.invasion_total_area_hm2:.4f} hm²"),
@@ -105,8 +106,11 @@ def _inspect(req: InspectRequest, run_id, rep: Reporter, base) -> TaskResult:
 
     rep.stage("检查影像与运行环境")
     report = inspect_image(
-        req.image, weights_path=req.weights, output_dir=req.output or None,
-        full=req.full, max_nodata_ratio=req.max_nodata,
+        req.image,
+        weights_path=req.weights,
+        output_dir=req.output or None,
+        full=req.full,
+        max_nodata_ratio=req.max_nodata,
     )
     payload = report.to_dict()
     if req.output:
@@ -114,11 +118,14 @@ def _inspect(req: InspectRequest, run_id, rep: Reporter, base) -> TaskResult:
         destination.mkdir(parents=True, exist_ok=True)
         write_json(destination / "inspect_report.json", payload)
         lines = [
-            f"# 影像预检报告: {Path(req.image).name}", "",
+            f"# 影像预检报告: {Path(req.image).name}",
+            "",
             f"- 状态: {'通过' if report.is_valid else '失败'}",
             f"- 扫描模式: {report.scan_mode}",
             f"- 覆盖面积: {report.coverage_area_hm2:.4f} hm²",
-            f"- 有效面积估算: {report.valid_area_hm2:.4f} hm²", "", "## 问题",
+            f"- 有效面积估算: {report.valid_area_hm2:.4f} hm²",
+            "",
+            "## 问题",
         ]
         lines.extend(f"- **{item.severity}** [{item.component}] {item.message}" for item in report.issues)
         (destination / "inspect_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -139,36 +146,62 @@ def _infer(req: InferRequest, run_id, rep: Reporter, base) -> TaskResult:
     from ..pipeline.infer import run_single_inference
 
     summary = run_single_inference(
-        image_path=req.image, output_dir=req.output, config=_config(req, base),
-        export_format=req.export_format, run_id=run_id, run_qc_enabled=req.run_qc,
-        reporter=rep, **_scope(req),
+        image_path=req.image,
+        output_dir=req.output,
+        config=_config(req, base),
+        export_format=req.export_format,
+        run_id=run_id,
+        run_qc_enabled=req.run_qc,
+        reporter=rep,
+        **_scope(req),
     )
     highlights = _tree_highlights(summary) + [_h("质检状态", qc_label(summary.qc_status))]
-    return TaskResult("infer", True, 0, asdict(summary), highlights, req.output, summary.qc_status, raw=summary)
+    return TaskResult(
+        "infer", True, 0, asdict(summary), highlights, req.output, summary.qc_status, raw=summary
+    )
 
 
 def _invasion(req: InvasionRequest, run_id, rep: Reporter, base) -> TaskResult:
     from ..pipeline.invasion import run_invasion
 
     summary = run_invasion(
-        req.image, req.output, _config(req, base), export_format=req.export_format,
-        run_id=run_id, run_qc_enabled=req.run_qc, reporter=rep, **_scope(req),
+        req.image,
+        req.output,
+        _config(req, base),
+        export_format=req.export_format,
+        run_id=run_id,
+        run_qc_enabled=req.run_qc,
+        reporter=rep,
+        **_scope(req),
     )
-    highlights = [_h("影像", summary.image_name), _h("有效分析面积", f"{summary.valid_area_hm2 or 0:.4f} hm²")]
-    highlights += _invasion_highlights(summary) + [_h("质检状态", qc_label(summary.qc_status))]
-    return TaskResult("invasion", True, 0, asdict(summary), highlights, req.output, summary.qc_status, raw=summary)
+    highlights = [
+        _h("影像", summary.image_name),
+        _h("有效分析面积", f"{summary.valid_area_hm2 or 0:.4f} hm²"),
+    ]
+    highlights += _inv_highlights(summary) + [_h("质检状态", qc_label(summary.qc_status))]
+    return TaskResult(
+        "invasion", True, 0, asdict(summary), highlights, req.output, summary.qc_status, raw=summary
+    )
 
 
 def _assess(req: AssessRequest, run_id, rep: Reporter, base) -> TaskResult:
     from ..pipeline.assess import run_assessment
 
     summary = run_assessment(
-        req.image, req.output, _config(req, base), export_format=req.export_format,
-        run_id=run_id, run_qc_enabled=req.run_qc, reporter=rep, **_scope(req),
+        req.image,
+        req.output,
+        _config(req, base),
+        export_format=req.export_format,
+        run_id=run_id,
+        run_qc_enabled=req.run_qc,
+        reporter=rep,
+        **_scope(req),
     )
-    highlights = _tree_highlights(summary) + _invasion_highlights(summary)
+    highlights = _tree_highlights(summary) + _inv_highlights(summary)
     highlights.append(_h("质检状态", qc_label(summary.qc_status)))
-    return TaskResult("assess", True, 0, asdict(summary), highlights, req.output, summary.qc_status, raw=summary)
+    return TaskResult(
+        "assess", True, 0, asdict(summary), highlights, req.output, summary.qc_status, raw=summary
+    )
 
 
 def _batch(req: BatchRequest, run_id, rep: Reporter, base) -> TaskResult:
@@ -176,11 +209,20 @@ def _batch(req: BatchRequest, run_id, rep: Reporter, base) -> TaskResult:
     from ..pipeline.batch import run_batch_inference
 
     summaries = run_batch_inference(
-        input_dir=req.input_dir, output_dir=req.output, config=_config(req, base),
-        check_invasion=req.check_invasion, file_glob=req.file_glob, export_format=req.export_format,
-        generate_report=req.generate_report, run_id=run_id, resume=req.resume,
-        retry_failed=req.retry_failed, force=req.force, run_qc_enabled=req.run_qc,
-        reporter=rep, **_scope(req),
+        input_dir=req.input_dir,
+        output_dir=req.output,
+        config=_config(req, base),
+        check_invasion=req.check_invasion,
+        file_glob=req.file_glob,
+        export_format=req.export_format,
+        generate_report=req.generate_report,
+        run_id=run_id,
+        resume=req.resume,
+        retry_failed=req.retry_failed,
+        force=req.force,
+        run_qc_enabled=req.run_qc,
+        reporter=rep,
+        **_scope(req),
     )
     ledger = read_json(Path(req.output) / "batch.json")
     failed = [task for task in ledger.get("tasks", []) if task.get("status") == "failed"]
@@ -199,11 +241,19 @@ def _batch(req: BatchRequest, run_id, rep: Reporter, base) -> TaskResult:
         _h("植株总数", f"{sum(item.tree_count for item in summaries):,} 株"),
     ]
     if req.check_invasion:
-        highlights.append(_h("米草总面积", f"{sum(item.invasion_total_area_hm2 for item in summaries):.4f} hm²"))
+        highlights.append(
+            _h("米草总面积", f"{sum(item.invasion_total_area_hm2 for item in summaries):.4f} hm²")
+        )
     ok = not failed
     return TaskResult(
-        "batch", ok, 0 if ok else 1, payload, highlights, req.output,
-        qc_states[0] if len(qc_states) == 1 else None, raw=summaries,
+        "batch",
+        ok,
+        0 if ok else 1,
+        payload,
+        highlights,
+        req.output,
+        qc_states[0] if len(qc_states) == 1 else None,
+        raw=summaries,
     )
 
 
@@ -212,12 +262,20 @@ def _compare(req: CompareRequest, run_id, rep: Reporter, base) -> TaskResult:
 
     rep.stage("对比两期成果")
     result = compare_results(
-        req.baseline, req.current, req.output, max_distance_m=req.max_distance_m, min_iou=req.min_iou,
-        area_tolerance_m2=req.area_tolerance_m2, area_crs=req.area_crs,
+        req.baseline,
+        req.current,
+        req.output,
+        max_distance_m=req.max_distance_m,
+        min_iou=req.min_iou,
+        area_tolerance_m2=req.area_tolerance_m2,
+        area_crs=req.area_crs,
     )
     names = {"trees": "单木", "invasion": "米草"}
     highlights = [
-        _h(f"{names.get(kind, kind)}变化", f"{values['change_counts']}（基期 {values['baseline_count']} / 现期 {values['current_count']}）")
+        _h(
+            f"{names.get(kind, kind)}变化",
+            f"{values['change_counts']}（基期 {values['baseline_count']} / 现期 {values['current_count']}）",
+        )
         for kind, values in result["results"].items()
     ]
     return TaskResult("compare", True, 0, result, highlights, req.output, raw=result)
@@ -228,8 +286,12 @@ def _summarize(req: SummarizeRequest, run_id, rep: Reporter, base) -> TaskResult
 
     rep.stage("按分区/网格汇总指标")
     result = summarize_results(
-        req.source, req.output, zones=req.zones, zone_id_field=req.zone_id_field,
-        grid_size_m=req.grid_size_m, area_crs=req.area_crs,
+        req.source,
+        req.output,
+        zones=req.zones,
+        zone_id_field=req.zone_id_field,
+        grid_size_m=req.grid_size_m,
+        area_crs=req.area_crs,
     )
     highlights = [_h("统计分区数", f"{result['zone_count']} 个")]
     totals = result.get("totals") or {}
@@ -245,8 +307,11 @@ def _qc(req: QcRequest, run_id, rep: Reporter, base) -> TaskResult:
 
     rep.stage("检查成果完整性、几何与统计一致性")
     report = run_qc(
-        req.source, req.output, confidence_threshold=req.confidence_threshold,
-        max_tree_area_m2=req.max_tree_area_m2, full=req.full,
+        req.source,
+        req.output,
+        confidence_threshold=req.confidence_threshold,
+        max_tree_area_m2=req.max_tree_area_m2,
+        full=req.full,
     )
     ok = report.is_valid and not (req.strict and bool(report.issues))
     errors = sum(1 for issue in report.issues if issue.severity == "ERROR")
@@ -258,7 +323,9 @@ def _qc(req: QcRequest, run_id, rep: Reporter, base) -> TaskResult:
     ]
     if report.report_path:
         highlights.append(_h("质检报告", report.report_path))
-    return TaskResult("qc", ok, 0 if ok else 1, report.to_dict(), highlights, req.output, report.status, raw=report)
+    return TaskResult(
+        "qc", ok, 0 if ok else 1, report.to_dict(), highlights, req.output, report.status, raw=report
+    )
 
 
 def _evaluate(req: EvaluateRequest, run_id, rep: Reporter, base) -> TaskResult:
@@ -266,11 +333,20 @@ def _evaluate(req: EvaluateRequest, run_id, rep: Reporter, base) -> TaskResult:
 
     rep.stage("计算精度并扫描阈值")
     result = evaluate_results(
-        req.predictions, req.ground_truth, req.output, kind=req.kind,
-        confidence_threshold=req.confidence_threshold, min_area_m2=req.min_area_m2,
-        max_distance_m=req.max_distance_m, min_iou=req.min_iou,
-        confidence_sweep=req.confidence_sweep, min_area_sweep=req.min_area_sweep,
-        area_crs=req.area_crs, min_precision=req.min_precision, min_recall=req.min_recall, min_f1=req.min_f1,
+        req.predictions,
+        req.ground_truth,
+        req.output,
+        kind=req.kind,
+        confidence_threshold=req.confidence_threshold,
+        min_area_m2=req.min_area_m2,
+        max_distance_m=req.max_distance_m,
+        min_iou=req.min_iou,
+        confidence_sweep=req.confidence_sweep,
+        min_area_sweep=req.min_area_sweep,
+        area_crs=req.area_crs,
+        min_precision=req.min_precision,
+        min_recall=req.min_recall,
+        min_f1=req.min_f1,
     )
     best = result["best"]
     passed = bool(result["quality_gate"]["passed"])
@@ -288,8 +364,11 @@ def _package(req: PackageRequest, run_id, rep: Reporter, base) -> TaskResult:
     from ..export.package import package_results
 
     result = package_results(
-        req.source, req.output, create_zip=req.create_zip,
-        run_quality_checks=req.run_quality_checks, reporter=rep,
+        req.source,
+        req.output,
+        create_zip=req.create_zip,
+        run_quality_checks=req.run_quality_checks,
+        reporter=rep,
     )
     gpkg = Path(req.output) / "ecological_results.gpkg"
     highlights = [
@@ -310,11 +389,22 @@ def _info(req: InfoRequest, run_id, rep: Reporter, base) -> TaskResult:
     extra = {"workspace": req.workspace} if req.workspace else {}
     snapshot = diagnostics.collect_environment(config=config, **extra)
     assessment = diagnostics.assess_environment(snapshot)
-    gpu = (f"{snapshot.gpu_name} · {snapshot.gpu_memory_gb:.0f} GB 显存" if snapshot.gpu_name else "未检测到可用显卡（将使用 CPU，速度很慢）")
-    memory = (f"{snapshot.memory_total_gb:.0f} GB（可用 {snapshot.memory_available_gb or 0:.0f} GB）"
-              if snapshot.memory_total_gb is not None else "未知")
-    highlights = [_h("环境结论", assessment.label), _h("显卡", gpu), _h("内存", memory),
-                  _h("磁盘余量", f"{snapshot.disk_free_gb:.0f} GB / 共 {snapshot.disk_total_gb:.0f} GB")]
+    gpu = (
+        f"{snapshot.gpu_name} · {snapshot.gpu_memory_gb:.0f} GB 显存"
+        if snapshot.gpu_name
+        else "未检测到可用显卡（将使用 CPU，速度很慢）"
+    )
+    memory = (
+        f"{snapshot.memory_total_gb:.0f} GB（可用 {snapshot.memory_available_gb or 0:.0f} GB）"
+        if snapshot.memory_total_gb is not None
+        else "未知"
+    )
+    highlights = [
+        _h("环境结论", assessment.label),
+        _h("显卡", gpu),
+        _h("内存", memory),
+        _h("磁盘余量", f"{snapshot.disk_free_gb:.0f} GB / 共 {snapshot.disk_total_gb:.0f} GB"),
+    ]
     for model in snapshot.models:
         highlights.append(_h(model.label, "已就绪" if model.exists else "未找到"))
     ok = assessment.level != "blocked"
@@ -323,14 +413,27 @@ def _info(req: InfoRequest, run_id, rep: Reporter, base) -> TaskResult:
 
 
 _HANDLERS: dict[str, Callable[..., TaskResult]] = {
-    "inspect": _inspect, "infer": _infer, "invasion": _invasion, "assess": _assess, "batch": _batch,
-    "compare": _compare, "summarize": _summarize, "qc": _qc, "evaluate": _evaluate,
-    "package": _package, "info": _info,
+    "inspect": _inspect,
+    "infer": _infer,
+    "invasion": _invasion,
+    "assess": _assess,
+    "batch": _batch,
+    "compare": _compare,
+    "summarize": _summarize,
+    "qc": _qc,
+    "evaluate": _evaluate,
+    "package": _package,
+    "info": _info,
 }
 
 
-def execute(request: BaseRequest, *, run_id: Optional[str] = None,
-            reporter: Optional[Reporter] = None, config: Optional[MhiAppConfig] = None) -> TaskResult:
+def execute(
+    request: BaseRequest,
+    *,
+    run_id: Optional[str] = None,
+    reporter: Optional[Reporter] = None,
+    config: Optional[MhiAppConfig] = None,
+) -> TaskResult:
     """执行一个请求。
 
     Args:

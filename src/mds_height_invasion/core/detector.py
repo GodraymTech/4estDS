@@ -5,6 +5,7 @@
 2. 规整切片批次输入并返回强类型 DetectionBox 列表；
 3. 严格显存/内存垃圾回收，避免大批量作业内存膨胀.
 """
+
 from __future__ import annotations
 
 import gc
@@ -49,7 +50,10 @@ class TreeDetector:
 
         log.info(
             "加载检测模型: 路径='{}' 设备='{}' 输入尺寸={} 置信度阈值={:.2f}",
-            self.weights_path.name, self.device, self.model_input, self.conf_threshold
+            self.weights_path.name,
+            self.device,
+            self.model_input,
+            self.conf_threshold,
         )
         self._model = YOLO(str(self.weights_path))
         self.class_names = self._model.names
