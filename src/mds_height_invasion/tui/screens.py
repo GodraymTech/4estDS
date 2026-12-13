@@ -96,7 +96,7 @@ class HomeScreen(Screen):
         ws_display = to_display(app_state.workspace.root)
 
         with Horizontal(id="header-bar"):
-            yield Static("mds-HI 红树林智能监测", id="header-title")
+            yield Static("mds-HI", id="header-title")
             yield Static(f"工作区: {ws_display}", id="header-sub")
             yield Button("环境巡检", id="nav-diag", variant="default")
             yield Button("历史任务", id="nav-history", variant="default")
@@ -1107,7 +1107,7 @@ class FirstRunScreen(Screen):
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-dialog-wide"):
-            yield Static("mds-HI 红树林智能监测系统 · 工作区配置", classes="modal-title")
+            yield Static("mds-HI · 工作区配置", classes="modal-title")
             yield Static("请确认或设置用于存储成果数据、解译日志与配置的工作区目录 (推荐置于 Windows 固定磁盘):")
             yield PathField(value=self.default_ws, is_dir=True, id="first-run-ws")
             with Horizontal(classes="modal-buttons"):

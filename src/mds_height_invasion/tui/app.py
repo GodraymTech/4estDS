@@ -25,7 +25,7 @@ from .theme import THEMES
 class MhiApp(App):
     """mds-HI 终端图形交互应用。"""
 
-    TITLE = f"{__system_short__} 红树林智能监测系统"
+    TITLE = f"{__system_short__}"
     SUB_TITLE = f"v{__version__}"
     CSS_PATH = "app.tcss"
 
@@ -120,7 +120,7 @@ class MhiApp(App):
             def on_confirm_quit(yes: bool) -> None:
                 if yes:
                     self.exit(0)
-            self.push_screen(ConfirmModal("退出确认", "确定要退出 mds-HI 红树林智能监测系统吗？"), on_confirm_quit)
+            self.push_screen(ConfirmModal("退出确认", "确定要退出 mds-HI 吗？"), on_confirm_quit)
 
     def action_help_info(self) -> None:
         from .modals import MessageModal

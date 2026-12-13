@@ -40,7 +40,8 @@ htmlcov/
 .DS_Store
 
 
-yolo26n.pt
+*.pt
+*.pdf
 
 # Tauri 桌面壳(Rust 构建产物 / 生成物)
 web/src-tauri/target/

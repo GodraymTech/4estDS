@@ -1,4 +1,4 @@
-"""导出软著源程序鉴别材料：前 30 页 + 后 30 页，每页 50 行，去掉注释、文档字符串和空行。
+"""导出软著源程序鉴别材料：前 32 页 + 后 32 页，共 64 页，每页 50 行，去掉注释、文档字符串和空行。
 
 用法（reportlab 不是项目依赖，临时带上即可）：
     uv run --with reportlab python scripts/export_source.py
@@ -17,7 +17,7 @@ OUT = ROOT / "docs" / "softcopy"
 TITLE = "基于无人机遥感的红树营造林生长监测与互花米草识别系统 V1.0"
 OWNER = "广东省海洋发展规划研究中心"
 LINES_PER_PAGE = 50
-HALF = 30
+HALF = 32
 
 HEAD = [
     "__init__.py", "config.py", "contracts.py", "scales.py", "progress.py", "log.py",

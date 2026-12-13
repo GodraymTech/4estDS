@@ -48,7 +48,8 @@ def match_geometries(
         for raw_right_index in tree.query(search):
             right_index = int(raw_right_index)
             right_geom = right[right_index]
-            iou = _iou(left_geom, right_geom) if left_geom.geom_type != "Point" and right_geom.geom_type != "Point" else 0.0
+            is_polygon = left_geom.geom_type != "Point" and right_geom.geom_type != "Point"
+            iou = _iou(left_geom, right_geom) if is_polygon else 0.0
             if kind == "trees" and right_geom.geom_type == "Point":
                 distance = 0.0 if left_geom.covers(right_geom) else left_geom.distance(right_geom)
                 score = distance / max(max_distance_m, 1e-9)

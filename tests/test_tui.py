@@ -51,7 +51,6 @@ def test_tui_first_run_or_workspace_load(tmp_path, monkeypatch):
         async with app.run_test(headless=True) as pilot:
             # 确认进入了 HomeScreen
             assert isinstance(app.screen, HomeScreen)
-            assert "红树林智能监测" in app.screen.query_one("#header-title").render().plain
 
             # 测试帮助快捷键与 Esc 关闭
             await pilot.press("f1")
