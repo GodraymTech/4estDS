@@ -1,5 +1,5 @@
 # mds-HI 默认算法与系统配置文件
-# 基于无人机遥感的红树营造林生长监测与互花米草识别系统
+# 红树林监测与互花米草识别系统
 
 system:
     name: "mds-HI"
@@ -27,6 +27,15 @@ invasion:
     overlap_rate: 0.15
     min_patch_area_m2: 10.0 # 滤除小于该面积的零星噪点斑块 (平方米)
     conf_threshold: 0.30
+
+# 红树林株高与冠体三维量化配置
+height:
+    stat: "p95" # p95 / max / median / mean
+    chm_threshold: 0.10
+    max_valid_height: 20.0
+    las_grid_size: 0.05
+    volume_method: "cbh"
+    cbh_factor: 0.30
 
 # 批量高通量遥感数据流水线配置
 batch:

@@ -131,6 +131,10 @@ def run_qc(
             abnormal = area.isna() | (area <= 0)
             if kind == "trees":
                 abnormal |= area > max_tree_area_m2
+        abnormal_height_count = 0
+        if kind == "trees" and "height_m" in frame:
+            h_vals = pd.to_numeric(frame["height_m"], errors="coerce").dropna()
+            abnormal_height_count = int(((h_vals < 0) | (h_vals > 50.0)).sum())
         metrics = {
             "feature_count": len(frame),
             "crs": frame.crs.to_string(),
@@ -139,6 +143,7 @@ def run_qc(
             "duplicate_id_count": int(duplicate.sum()),
             "low_confidence_count": int(low_confidence.sum()),
             "abnormal_area_count": int(abnormal.sum()),
+            "abnormal_height_count": abnormal_height_count,
         }
         report.layers[kind] = metrics
         if null_geometry.any():
@@ -149,6 +154,8 @@ def run_qc(
             report.add("ERROR", "DUPLICATE_ID", f"{int(duplicate.sum())} 个重复对象 ID", kind)
         if abnormal.any():
             report.add("WARNING", "ABNORMAL_AREA", f"{int(abnormal.sum())} 个缺失、非正或异常面积", kind)
+        if abnormal_height_count > 0:
+            report.add("WARNING", "ABNORMAL_HEIGHT", f"{abnormal_height_count} 个超出合理范围的株高值", kind)
         if low_confidence.any():
             report.add("WARNING", "LOW_CONFIDENCE", f"{int(low_confidence.sum())} 个低置信度对象", kind)
         if expected.get(kind) and expected[kind] != len(frame):

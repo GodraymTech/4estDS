@@ -41,7 +41,7 @@ class DetectionBox:
 
 @dataclass
 class TreeObservation:
-    """单木观测成果实体，融合光谱识别、地理坐标与冠幅形态."""
+    """单木观测成果实体，融合光谱识别、地理坐标、冠幅形态与株高."""
 
     tree_id: str
     class_name: str
@@ -52,6 +52,9 @@ class TreeObservation:
     crown_area_m2: Optional[float] = None  # 冠幅面积 (平方米)
     crown_width_m: Optional[float] = None  # 冠幅地理宽度 (米)
     crown_length_m: Optional[float] = None  # 冠幅地理纵长 (米)
+    height_m: Optional[float] = None  # 单木株高 (米)
+    height_source: Optional[str] = None  # 株高数据源 (dsm_dem/dsm_only/chm/las)
+    crown_volume_m3: Optional[float] = None  # 估算树冠三维体积 (立方米)
     properties: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -92,6 +95,8 @@ class RunSummary:
     tree_species_distribution: Dict[str, int] = field(default_factory=dict)
     tree_density_per_hm2: Optional[float] = None
     tree_crown_summary: Dict[str, float] = field(default_factory=dict)
+    tree_height_summary: Dict[str, Any] = field(default_factory=dict)
+    elevation_source: Optional[str] = None
 
     # 互花米草监测统计
     invasion_patch_count: int = 0

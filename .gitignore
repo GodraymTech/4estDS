@@ -51,3 +51,8 @@ logs/
 .worktrees/
 frontend/node_modules/
 frontend/.vite/
+desktop/node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/release/
+!desktop/build/

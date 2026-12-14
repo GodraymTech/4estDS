@@ -25,6 +25,10 @@ def run_assessment(
     invasion_weights: Optional[str | Path] = None,
     tile_size: int | None = None,
     inv_scale: dict | None = None,
+    dsm_path: Optional[str | Path] = None,
+    dem_path: Optional[str | Path] = None,
+    chm_path: Optional[str | Path] = None,
+    las_path: Optional[str | Path] = None,
     export_format: str = "shp",
     run_id: str | None = None,
     aoi: str | Path | None = None,
@@ -38,13 +42,17 @@ def run_assessment(
     started = time.time()
     image = Path(image_path)
     output = Path(output_dir)
-    rep.overall(0, 3, "单木识别与冠幅量化")
+    rep.overall(0, 3, "单木识别与株高冠幅量化")
     summary = run_single_inference(
         image_path=image,
         output_dir=output,
         config=config,
         weights_path=weights_path,
         tile_size=tile_size,
+        dsm_path=dsm_path,
+        dem_path=dem_path,
+        chm_path=chm_path,
+        las_path=las_path,
         export_format=export_format,
         run_id=run_id,
         aoi=aoi,
@@ -97,10 +105,17 @@ def run_assessment(
         total_elapsed_seconds=summary.elapsed_seconds,
         title=f"样区生态健康与营造林综合评估报告 - {image.stem}",
     )
+    html_report_path = output / f"{image.stem}_ecological_assessment.html"
+    EcologicalReportRenderer.render_html_report(
+        summaries=[summary],
+        report_file=html_report_path,
+        total_elapsed_seconds=summary.elapsed_seconds,
+        title=f"样区生态健康与营造林综合评估报告 - {image.stem}",
+    )
     artifacts = {
         "trees": [summary.vector_paths["vector"]],
         "tables": [summary.vector_paths["csv"]],
-        "reports": [report_path],
+        "reports": [report_path, html_report_path],
     }
     if summary.vector_paths.get("invasion_spartina"):
         artifacts["invasion"] = [summary.vector_paths["invasion_spartina"]]

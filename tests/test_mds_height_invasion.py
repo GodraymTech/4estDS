@@ -26,7 +26,8 @@ def test_config_load():
     assert hasattr(cfg, "invasion")
     assert cfg.invasion.tile_levels == 1
     assert cfg.invasion.model_input_size == 1024
-    assert not hasattr(cfg, "height")
+    assert hasattr(cfg, "height")
+    assert cfg.height.stat == "p95"
 
 
 def test_tiler_and_nms():
@@ -331,7 +332,7 @@ def test_ecological_report_renderer():
         out_path = EcologicalReportRenderer.render_markdown_report([s1], rep_file, total_elapsed_seconds=12.5)
         assert out_path.exists()
         content = out_path.read_text(encoding="utf-8")
-        assert "红树林营造林生长监测与互花米草识别实践应用报告" in content
+        assert "红树林监测与互花米草识别实践应用报告" in content
         assert "test_site_a.tif" in content
         assert "350" in content
         assert "0.080" in content

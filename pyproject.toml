@@ -1,7 +1,7 @@
 [project]
 name = "mhi"
-version = "1.0.0"
-description = "基于无人机遥感的红树营造林生长监测与互花米草识别系统 (mds-HI)"
+version = "1.1.0"
+description = "红树林监测与互花米草识别系统 (mds-HI)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Proprietary" }
@@ -9,16 +9,21 @@ authors = [{ name = "mds-HI Team" }]
 
 dependencies = [
   "PyYAML>=6.0",
+  "fastapi>=0.115.0",
   "geopandas>=0.14.0",
+  "laspy>=2.5.0",
+  "lazrs>=0.6.0",
   "loguru>=0.7.2",
   "matplotlib>=3.8.0",
   "numpy>=1.24.0",
   "pandas>=2.0.0",
   "pillow>=10.0.0",
   "platformdirs>=3.6",
+  "psutil>=5.9.0",
   "pydantic>=2.0",
   "pydantic-settings>=2.0",
   "pyproj>=3.5.0",
+  "python-multipart>=0.0.12",
   "rasterio>=1.3.0",
   "rich>=13.0",
   "scipy>=1.11.0",
@@ -27,14 +32,17 @@ dependencies = [
   "tqdm>=4.66",
   "typer>=0.12",
   "ultralytics>=8.3",
+  "uvicorn[standard]>=0.32.0",
 ]
 
 [project.scripts]
 "mhi" = "mds_height_invasion.tui.app:main"
 "mhi-cli" = "mds_height_invasion.cli:main"
+"mhi-server" = "mds_height_invasion.server.cli:main"
 
 [project.optional-dependencies]
 dev = [
+  "httpx>=0.27.0",
   "pytest>=8.0.0",
 ]
 

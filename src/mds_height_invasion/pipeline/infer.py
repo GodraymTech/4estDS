@@ -30,6 +30,7 @@ from ..core.crown import TreeCrownEstimator
 from ..core.detector import TreeDetector
 from ..core.tiler import SlidingWindowTiler, apply_nms
 from ..export.gis import export_tree_observations
+from ..height import attach_tree_heights
 from ..log import get_logger
 from ..progress import Reporter, ensure_reporter
 from ..utils.raster_io import read_raster_metadata
@@ -46,6 +47,11 @@ def run_single_inference(
     iou_threshold: Optional[float] = None,
     tile_size: Optional[int] = None,
     overlap_rate: Optional[float] = None,
+    # 高程数据源 (可选，用于株高识别)
+    dsm_path: Optional[str | Path] = None,
+    dem_path: Optional[str | Path] = None,
+    chm_path: Optional[str | Path] = None,
+    las_path: Optional[str | Path] = None,
     # 成果导出格式
     export_format: str = "shp",
     draw_preview: bool = True,
@@ -210,6 +216,22 @@ def run_single_inference(
             crown_summary["canopy_cover_percent"],
         )
 
+    # 6.5 单木株高与冠体体积提取（提供高程源时自动启用）
+    height_summary: dict = {}
+    elevation_source: Optional[str] = None
+    if any((dsm_path, dem_path, chm_path, las_path)):
+        rep.stage("融合高程数据提取单木株高")
+        height_summary = attach_tree_heights(
+            observations,
+            rgb_path=img_file,
+            dsm_path=dsm_path,
+            dem_path=dem_path,
+            chm_path=chm_path,
+            las_path=las_path,
+            height_config=config.height,
+        )
+        elevation_source = height_summary.get("source")
+
     # 7. 导出空间矢量与报表文件
     rep.stage("导出单木成果")
     stem_name = img_file.stem
@@ -244,6 +266,8 @@ def run_single_inference(
         tree_species_distribution=species_counter,
         tree_density_per_hm2=density,
         tree_crown_summary=crown_summary,
+        tree_height_summary=height_summary,
+        elevation_source=elevation_source,
         vector_paths={"vector": str(saved_vec), "csv": str(csv_path)},
         elapsed_seconds=elapsed,
     )

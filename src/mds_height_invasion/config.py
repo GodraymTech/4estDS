@@ -40,6 +40,15 @@ class BatchConfig(BaseModel):
     export_format: str = "shp"
 
 
+class HeightConfig(BaseModel):
+    stat: str = "p95"
+    chm_threshold: float = 0.10
+    max_valid_height: float = 20.0
+    las_grid_size: float = 0.05
+    volume_method: str = "cbh"
+    cbh_factor: float = 0.30
+
+
 class SystemConfig(BaseModel):
     name: str = "mds-HI"
     log_level: str = "INFO"
@@ -50,6 +59,7 @@ class MhiAppConfig(BaseModel):
     system: SystemConfig = Field(default_factory=SystemConfig)
     detection: DetectionConfig = Field(default_factory=DetectionConfig)
     invasion: InvasionConfig = Field(default_factory=InvasionConfig)
+    height: HeightConfig = Field(default_factory=HeightConfig)
     batch: BatchConfig = Field(default_factory=BatchConfig)
 
 

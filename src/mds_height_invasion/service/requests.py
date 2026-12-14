@@ -107,7 +107,35 @@ def _scope_paths(request: "ScopeMixin") -> dict[str, tuple[str, str]]:
     return fields
 
 
-class InspectRequest(BaseRequest):
+class ElevationMixin(BaseModel):
+    """可选高程数据（用于单木株高与冠体三维体积计算）。"""
+
+    dsm_path: Optional[str] = Field(None, description="数字表面模型 DSM 栅格")
+    dem_path: Optional[str] = Field(None, description="数字高程模型 DEM 栅格（需配合 DSM）")
+    chm_path: Optional[str] = Field(None, description="现成冠层高度模型 CHM 栅格")
+    las_path: Optional[str] = Field(None, description="激光雷达点云 LAS/LAZ")
+
+    @model_validator(mode="after")
+    def _validate_elevation(self):
+        if self.dem_path and not self.dsm_path:
+            raise ValueError("指定 DEM 时必须同时指定 DSM 文件")
+        return self
+
+
+def _elevation_paths(request: "ElevationMixin") -> dict[str, tuple[str, str]]:
+    fields: dict[str, tuple[str, str]] = {}
+    for name, label in (
+        ("dsm_path", "DSM 栅格"),
+        ("dem_path", "DEM 栅格"),
+        ("chm_path", "CHM 栅格"),
+        ("las_path", "LAS/LAZ 点云"),
+    ):
+        if getattr(request, name):
+            fields[name] = ("file", label)
+    return fields
+
+
+class InspectRequest(BaseRequest, ElevationMixin):
     operation: ClassVar[str] = "inspect"
     image: str
     output: Optional[str] = None
@@ -117,13 +145,13 @@ class InspectRequest(BaseRequest):
     strict: bool = False
 
     def path_fields(self):
-        fields = {"image": ("file", "影像")}
+        fields = {"image": ("file", "影像"), **_elevation_paths(self)}
         if self.weights:
             fields["weights"] = ("weights", "模型权重")
         return fields
 
 
-class InferRequest(BaseRequest, ScopeMixin, TuningMixin):
+class InferRequest(BaseRequest, ScopeMixin, TuningMixin, ElevationMixin):
     operation: ClassVar[str] = "infer"
     OVERRIDE_FIELDS: ClassVar[tuple[str, ...]] = (
         "weights", "conf_threshold", "iou_threshold", "tile_size", "overlap_rate",
@@ -148,7 +176,12 @@ class InferRequest(BaseRequest, ScopeMixin, TuningMixin):
         })
 
     def path_fields(self):
-        fields = {"image": ("file", "影像"), "output": ("outdir", "输出位置"), **_scope_paths(self)}
+        fields = {
+            "image": ("file", "影像"),
+            "output": ("outdir", "输出位置"),
+            **_scope_paths(self),
+            **_elevation_paths(self),
+        }
         if self.weights:
             fields["weights"] = ("weights", "单木模型权重")
         return fields
@@ -196,7 +229,7 @@ class InvasionRequest(BaseRequest, ScopeMixin, TuningMixin):
         return fields
 
 
-class AssessRequest(BaseRequest, ScopeMixin, TuningMixin):
+class AssessRequest(BaseRequest, ScopeMixin, TuningMixin, ElevationMixin):
     operation: ClassVar[str] = "assess"
     OVERRIDE_FIELDS: ClassVar[tuple[str, ...]] = (
         "weights", "invasion_weights", "tile_size", "invasion_tile_size", "invasion_tile_levels",
@@ -234,7 +267,12 @@ class AssessRequest(BaseRequest, ScopeMixin, TuningMixin):
         return overrides
 
     def path_fields(self):
-        fields = {"image": ("file", "影像"), "output": ("outdir", "输出位置"), **_scope_paths(self)}
+        fields = {
+            "image": ("file", "影像"),
+            "output": ("outdir", "输出位置"),
+            **_scope_paths(self),
+            **_elevation_paths(self),
+        }
         if self.weights:
             fields["weights"] = ("weights", "单木模型权重")
         if self.invasion_weights:
@@ -250,6 +288,10 @@ class BatchRequest(BaseRequest, ScopeMixin, TuningMixin):
     )
     input_dir: str
     output: str = "outputs/batch_run"
+    dsm_dir: Optional[str] = None
+    dem_dir: Optional[str] = None
+    chm_dir: Optional[str] = None
+    las_dir: Optional[str] = None
     check_invasion: bool = False
     invasion_weights: Optional[str] = None
     invasion_tile_size: Optional[int] = None
@@ -268,6 +310,8 @@ class BatchRequest(BaseRequest, ScopeMixin, TuningMixin):
     @model_validator(mode="after")
     def _validate_scales(self):
         _check_scales(self.invasion_tile_levels, self.invasion_tile_sizes, self.invasion_tile_size)
+        if self.dem_dir and not self.dsm_dir:
+            raise ValueError("指定 DEM 目录时必须同时指定 DSM 目录")
         return self
 
     def config_overrides(self):
@@ -283,6 +327,14 @@ class BatchRequest(BaseRequest, ScopeMixin, TuningMixin):
 
     def path_fields(self):
         fields = {"input_dir": ("dir", "影像文件夹"), "output": ("outdir", "输出位置"), **_scope_paths(self)}
+        for name, label in (
+            ("dsm_dir", "DSM 文件夹"),
+            ("dem_dir", "DEM 文件夹"),
+            ("chm_dir", "CHM 文件夹"),
+            ("las_dir", "LAS/LAZ 文件夹"),
+        ):
+            if getattr(self, name):
+                fields[name] = ("dir", label)
         if self.invasion_weights:
             fields["invasion_weights"] = ("weights", "米草模型权重")
         return fields

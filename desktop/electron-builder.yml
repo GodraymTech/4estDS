@@ -1,0 +1,28 @@
+appId: com.mdshi.desktop
+productName: 红树林监测与互花米草识别系统
+copyright: Copyright © 2026 mds-HI
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 红树林监测与互花米草识别系统
+  artifactName: mds-HI-Setup-${version}-x64.${ext}
+portable:
+  artifactName: mds-HI-Portable-${version}-x64.${ext}

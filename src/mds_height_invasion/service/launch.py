@@ -47,7 +47,8 @@ def task_params(draft: BaseRequest, config: Optional[MhiAppConfig],
 
 def prepare_task(store: TaskStore, draft: BaseRequest, *, name: str, title: str, app_version: str,
                  advanced: Optional[dict[str, Any]] = None,
-                 extra_params: Optional[list[tuple[str, str]]] = None) -> tuple[TaskDir, TaskRecord]:
+                 extra_params: Optional[list[tuple[str, str]]] = None,
+                 operator: str = "") -> tuple[TaskDir, TaskRecord]:
     """创建任务目录并写入 request.json / task.json（状态 queued），返回任务句柄与记录。"""
     task = store.allocate(draft.operation, name)
     try:
@@ -65,7 +66,7 @@ def prepare_task(store: TaskStore, draft: BaseRequest, *, name: str, title: str,
         command = build_cli_command(request, config_path=config_path)
         record = store.initialize(
             task, request, title=title, params=task_params(draft, config, extra_params),
-            cli=command, app_version=app_version,
+            cli=command, app_version=app_version, operator=operator,
         )
     except BaseException:
         shutil.rmtree(task.path, ignore_errors=True)  # 失败时不留下半成品目录

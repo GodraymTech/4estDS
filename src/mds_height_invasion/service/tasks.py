@@ -94,6 +94,7 @@ class TaskRecord(BaseModel):
     output_dir: str = OUTPUT_DIR
     cli: Optional[str] = None
     app_version: str = ""
+    operator: str = ""
 
     @property
     def state_label(self) -> str:
@@ -179,14 +180,15 @@ class TaskStore:
         return TaskDir(candidate)
 
     def initialize(self, task: TaskDir, request: BaseRequest, *, title: str,
-                   params: list[tuple[str, str]], cli: Optional[str], app_version: str) -> TaskRecord:
+                   params: list[tuple[str, str]], cli: Optional[str], app_version: str,
+                   operator: str = "") -> TaskRecord:
         """写入 request.json 与初始 task.json（状态 queued）。"""
         payload = request.to_payload()
         write_request(task.request_file, request)
         record = TaskRecord(
             task_id=task.task_id, operation=request.operation, title=title,
             params=[[label, value] for label, value in params],
-            request=payload, cli=cli, app_version=app_version,
+            request=payload, cli=cli, app_version=app_version, operator=operator,
         )
         task.save(record)
         return record

@@ -70,7 +70,7 @@ def calculate_polygon_metrics(
         geom = make_valid(geom)
     source = _pyproj_crs(crs)
     if area_crs is None and source.is_geographic:
-        area_m2, perimeter_m = Geod(ellps="WGS84").geometry_area_length(geom)
+        area_m2, perimeter_m = Geod(ellps="WGS84").geometry_area_perimeter(geom)
         area_m2, perimeter_m = abs(area_m2), abs(perimeter_m)
     else:
         metric = to_metric_geometry(geom, source, area_crs)

@@ -82,13 +82,18 @@ def _scope(request: Any) -> dict[str, Any]:
 
 
 def _tree_highlights(summary) -> list[dict[str, str]]:
-    return [
+    items = [
         _h("影像", summary.image_name),
         _h("有效分析面积", f"{summary.valid_area_hm2 or 0:.4f} hm²"),
         _h("检出植株", f"{summary.tree_count:,} 株"),
         _h("平均种植密度", f"{summary.tree_density_per_hm2 or 0:.2f} 株/hm²"),
         _h("林冠覆盖率", f"{summary.tree_crown_summary.get('canopy_cover_percent', '-')} %"),
     ]
+    hs = getattr(summary, "tree_height_summary", None) or {}
+    if hs.get("mean_height_m") is not None:
+        items.append(_h("平均株高", f"{hs['mean_height_m']:.2f} m"))
+        items.append(_h("最大株高", f"{hs['max_height_m']:.2f} m"))
+    return items
 
 
 def _inv_highlights(summary) -> list[dict[str, str]]:
@@ -97,6 +102,15 @@ def _inv_highlights(summary) -> list[dict[str, str]]:
         _h("米草面积", f"{summary.invasion_total_area_hm2:.4f} hm²"),
         _h("占有效区比例", f"{summary.invasion_ratio_percent:.2f} %"),
     ]
+
+
+def _elevation(request: Any) -> dict[str, Any]:
+    return {
+        "dsm_path": getattr(request, "dsm_path", None),
+        "dem_path": getattr(request, "dem_path", None),
+        "chm_path": getattr(request, "chm_path", None),
+        "las_path": getattr(request, "las_path", None),
+    }
 
 
 # ---------------------------------------------------------------- 各操作处理器
@@ -111,6 +125,7 @@ def _inspect(req: InspectRequest, run_id, rep: Reporter, base) -> TaskResult:
         output_dir=req.output or None,
         full=req.full,
         max_nodata_ratio=req.max_nodata,
+        **_elevation(req),
     )
     payload = report.to_dict()
     if req.output:
@@ -154,6 +169,7 @@ def _infer(req: InferRequest, run_id, rep: Reporter, base) -> TaskResult:
         run_qc_enabled=req.run_qc,
         reporter=rep,
         **_scope(req),
+        **_elevation(req),
     )
     highlights = _tree_highlights(summary) + [_h("质检状态", qc_label(summary.qc_status))]
     return TaskResult(
@@ -196,6 +212,7 @@ def _assess(req: AssessRequest, run_id, rep: Reporter, base) -> TaskResult:
         run_qc_enabled=req.run_qc,
         reporter=rep,
         **_scope(req),
+        **_elevation(req),
     )
     highlights = _tree_highlights(summary) + _inv_highlights(summary)
     highlights.append(_h("质检状态", qc_label(summary.qc_status)))
@@ -221,6 +238,10 @@ def _batch(req: BatchRequest, run_id, rep: Reporter, base) -> TaskResult:
         retry_failed=req.retry_failed,
         force=req.force,
         run_qc_enabled=req.run_qc,
+        dsm_dir=req.dsm_dir,
+        dem_dir=req.dem_dir,
+        chm_dir=req.chm_dir,
+        las_dir=req.las_dir,
         reporter=rep,
         **_scope(req),
     )

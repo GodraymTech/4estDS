@@ -65,7 +65,7 @@ def package_results(
         manifest = root / "run.json"
         if manifest.exists():
             shutil.copy2(manifest, metadata_dir / f"run_{index + 1:04d}.json")
-        for pattern, destination in (("*.md", reports_dir), ("*.csv", tables_dir)):
+        for pattern, destination in (("*.md", reports_dir), ("*.html", reports_dir), ("*.csv", tables_dir)):
             for item in root.glob(pattern):
                 target = destination / (item.name if len(roots) == 1 else f"{root.name}_{item.name}")
                 shutil.copy2(item, target)
@@ -74,11 +74,20 @@ def package_results(
             item = source_path / name
             if item.exists():
                 shutil.copy2(item, (metadata_dir if name.endswith("json") else tables_dir) / name)
-        for item in source_path.glob("*.md"):
-            shutil.copy2(item, reports_dir / item.name)
+        for pattern in ("*.md", "*.html"):
+            for item in source_path.glob(pattern):
+                shutil.copy2(item, reports_dir / item.name)
 
     dictionary = {
-        "trees": {"tree_id": "单木标识", "species": "树种", "confidence": "模型置信度", "crown_area": "冠幅面积（平方米）"},
+        "trees": {
+            "tree_id": "单木标识",
+            "species": "树种",
+            "confidence": "模型置信度",
+            "crown_area": "冠幅面积（平方米）",
+            "height_m": "单木株高（米）",
+            "height_src": "高程数据源",
+            "volume_m3": "估算树冠体积（立方米）",
+        },
         "invasion": {"patch_id": "斑块标识", "species": "物种", "confidence": "模型置信度", "area_m2": "斑块面积（平方米）"},
         "review": "QC 建议人工复核对象，不参与原始指标统计",
     }

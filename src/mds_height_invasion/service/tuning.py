@@ -107,6 +107,7 @@ def summarize_config(config: MhiAppConfig, operation: str = "assess", *,
         rows += [
             ("单木识别灵敏度", f"置信度 ≥ {detection.conf_threshold:.2f}"),
             ("单木检测窗口", f"{detection.tile_size}px，重叠 {detection.overlap_rate:.0%}"),
+            ("株高统计口径", f"{config.height.stat.upper()}（阈值 ≥ {config.height.chm_threshold:.2f} m）"),
         ]
     if use_invasion:
         rows += [

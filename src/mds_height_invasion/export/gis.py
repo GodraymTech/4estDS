@@ -38,6 +38,9 @@ def export_tree_observations(
             "crown_w_m": round(obs.crown_width_m, 2) if obs.crown_width_m else None,
             "crown_l_m": round(obs.crown_length_m, 2) if obs.crown_length_m else None,
             "crown_area": round(obs.crown_area_m2, 2) if obs.crown_area_m2 else None,
+            "height_m": round(obs.height_m, 2) if obs.height_m is not None else None,
+            "height_src": obs.height_source,
+            "volume_m3": round(obs.crown_volume_m3, 3) if obs.crown_volume_m3 is not None else None,
         }
 
         records.append(props)

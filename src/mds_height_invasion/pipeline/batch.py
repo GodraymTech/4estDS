@@ -23,6 +23,7 @@ from ..analysis.results import (
 )
 from ..config import MhiAppConfig
 from ..contracts import RunSummary
+from ..height import resolve_elevation_for_scene
 from ..invasion.segmenter import SpartinaSegmenter
 from ..log import get_logger
 from ..progress import Reporter, ensure_reporter
@@ -75,6 +76,10 @@ def run_batch_inference(
     exclude_mask: Optional[str | Path] = None,
     valid_mask: Optional[str | Path] = None,
     area_crs: Optional[str] = None,
+    dsm_dir: Optional[str | Path] = None,
+    dem_dir: Optional[str | Path] = None,
+    chm_dir: Optional[str | Path] = None,
+    las_dir: Optional[str | Path] = None,
     reporter: Optional[Reporter] = None,
 ) -> List[RunSummary]:
     """逐景执行并原子记录成功；失败项不会破坏已完成成果。"""
@@ -123,6 +128,13 @@ def run_batch_inference(
         else str(inv_weights_file),
     }
     for image in images:
+        elev = resolve_elevation_for_scene(
+            image, dsm_dir=dsm_dir, dem_dir=dem_dir, chm_dir=chm_dir, las_dir=las_dir
+        )
+        elev_fingerprint = {
+            key: file_fingerprint(val) if val and Path(val).is_file() else None
+            for key, val in elev.items()
+        }
         fingerprint = processing_fingerprint(
             image,
             config,
@@ -133,6 +145,7 @@ def run_batch_inference(
             exclude_mask=str(exclude_mask),
             valid_mask=str(valid_mask),
             weights=weights_fingerprint,
+            elevation=elev_fingerprint,
         )
         prior = previous.get(str(image.resolve())) or previous.get(str(image))
         status = prior.get("status") if prior else None
@@ -146,7 +159,7 @@ def run_batch_inference(
             )
             or (retry_failed and status == "failed")
         )
-        tasks_by_image[image] = (fingerprint, prior, bool(should_run), status)
+        tasks_by_image[image] = (fingerprint, prior, bool(should_run), status, elev)
 
     spartina_segmenter = None
     if check_invasion and any(item[2] for item in tasks_by_image.values()):
@@ -172,7 +185,7 @@ def run_batch_inference(
     summaries: List[RunSummary] = []
     for index, image in enumerate(images, 1):
         rep.overall(index - 1, len(images), f"第 {index}/{len(images)} 景：{image.name}")
-        fingerprint, prior, should_run, prior_status = tasks_by_image[image]
+        fingerprint, prior, should_run, prior_status, elev = tasks_by_image[image]
         target = output / image.stem
         if not should_run:
             summary = _summary_from_task(prior) if prior and prior_status == "succeeded" else None
@@ -205,6 +218,10 @@ def run_batch_inference(
                 image_path=image,
                 output_dir=partial,
                 config=config,
+                dsm_path=elev.get("dsm_path"),
+                dem_path=elev.get("dem_path"),
+                chm_path=elev.get("chm_path"),
+                las_path=elev.get("las_path"),
                 export_format=export_format,
                 run_id=f"{ledger['batch_id']}:{image.stem}",
                 aoi=aoi,
@@ -341,6 +358,8 @@ def run_batch_inference(
                     "valid_area_hm2": item.valid_area_hm2,
                     "tree_count": item.tree_count,
                     "tree_density_per_hm2": item.tree_density_per_hm2,
+                    "mean_height_m": item.tree_height_summary.get("mean_height_m"),
+                    "max_height_m": item.tree_height_summary.get("max_height_m"),
                     "avg_crown_area_m2": item.tree_crown_summary.get("avg_crown_area_m2"),
                     "canopy_cover_pct": item.tree_crown_summary.get("canopy_cover_percent"),
                     "invasion_patch_count": item.invasion_patch_count,
@@ -355,9 +374,15 @@ def run_batch_inference(
         if generate_report:
             EcologicalReportRenderer.render_markdown_report(
                 summaries,
-                output / "红树林综合生长监测与入侵识别数据处理报告.md",
+                output / "红树林监测与互花米草识别批量报告.md",
                 elapsed_all,
-                title="红树林综合生长监测与入侵识别数据处理报告",
+                title="红树林监测与互花米草识别批量处理报告",
+            )
+            EcologicalReportRenderer.render_html_report(
+                summaries,
+                output / "红树林监测与互花米草识别批量报告.html",
+                elapsed_all,
+                title="红树林监测与互花米草识别批量处理报告",
             )
     failed = [task for task in ledger["tasks"] if task["status"] == "failed"]
     log.info(

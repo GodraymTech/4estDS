@@ -1,12 +1,12 @@
-"""mds-HI: 基于无人机遥感的红树营造林生长监测与互花米草识别系统.
+"""mds-HI: 红树林监测与互花米草识别系统.
 
-UAV-based Mangrove Plantation Growth Monitoring and Invasive Species Identification System.
+Mangrove Monitoring & Spartina Identification System (mds-HI).
 """
 
 from __future__ import annotations
 
-__version__ = "1.0.0"
-__system_name__ = "基于无人机遥感的红树营造林生长监测与互花米草识别系统"
+__version__ = "1.1.0"
+__system_name__ = "红树林监测与互花米草识别系统"
 __system_short__ = "mds-HI"
 
 __all__ = [
