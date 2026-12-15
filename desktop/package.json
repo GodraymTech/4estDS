@@ -4,7 +4,6 @@
   "private": true,
   "description": "红树林监测与互花米草识别系统 (mds-HI) 桌面客户端",
   "main": "dist-electron/main.js",
-  "type": "module",
   "scripts": {
     "dev": "concurrently -k -n VITE,ELECTRON \"vite\" \"wait-on http://localhost:5173 && tsc -p tsconfig.electron.json && electron .\"",
     "typecheck": "vue-tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",

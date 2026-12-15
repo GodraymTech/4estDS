@@ -120,7 +120,8 @@ Set-ExecutionPolicy -Scope Process Bypass
 ```bash
 cd desktop
 pnpm install
-pnpm build:win
+pnpm dev        # 本地预览桌面端窗口
+pnpm build:win  # 必要时添加 gsudo
 ```
 
 打包完成后，安装包与免安装绿色版位于 `desktop/release/` 目录：

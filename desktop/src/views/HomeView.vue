@@ -2,7 +2,7 @@
   <div class="home-view">
     <section class="hero eco-card">
       <div class="hero-left">
-        <div class="hero-tag">mds-HI · 生态业务桌面工作台</div>
+        
         <h2>红树林监测与互花米草识别系统</h2>
         <p>
           支持无人机正射影像红树林单木识别、多源高程株高提取（DSM / DEM / CHM / 点云）与互花米草连片斑块多尺度分割，成果一键导出标准 GIS 矢量与可视化报告。
@@ -10,9 +10,9 @@
         <div class="hero-actions">
           <el-button type="primary" size="large" @click="router.push('/wizard')">
             <el-icon><Plus /></el-icon>
-            <span>新建监测任务</span>
+            <span>新建任务</span>
           </el-button>
-          <el-button size="large" @click="router.push('/tasks')">查看任务队列</el-button>
+          <el-button size="large" @click="router.push('/tasks')">查看任务</el-button>
         </div>
       </div>
 

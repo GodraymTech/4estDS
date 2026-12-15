@@ -16,7 +16,7 @@
         <div class="hint">若本机同时运行服务端与客户端，保持 http://127.0.0.1:8765 即可。</div>
       </el-form-item>
 
-      <el-form-item label="操作员姓名（用于标识提交任务）">
+      <el-form-item label="操作员姓名">
         <el-input
           v-model="formOperator"
           placeholder="例如：李工 / 生态监测组"

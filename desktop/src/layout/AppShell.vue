@@ -13,8 +13,8 @@
           </svg>
         </div>
         <div class="brand-text">
-          <div class="brand-title">红树林监测与互花米草识别系统</div>
-          <div class="brand-sub">mds-HI 业务工作台</div>
+          <div class="brand-title">mds-HI</div>
+          <div class="brand-sub"> 红树林监测与<br>互花米草识别系统</div>
         </div>
       </div>
 
